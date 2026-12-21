@@ -1,10 +1,6 @@
-# Serviceflow
-
-A full-stack service management system for Silverline Mobile Shop, streamlining repair requests, technician assignments, service tracking, and customer management.
-=======
 # Silverline ServiceFlow
 
-Internal staff-only service management and parts accountability system for Silverline employees. Manages mobile-phone repairs, DTV/4G field services, technicians, service jobs, parts accountability, service payments, and operational reporting.
+Internal staff-only service management and parts accountability system for Silverline Mobile Shop employees. Manages mobile-phone repairs, DTV/4G field services, technicians, service jobs, parts accountability, service payments, and operational reporting.
 
 > **Scope:** Staff-only internal portal with exactly three standard roles (`OWNER_MANAGER`, `TECHNICIAN`, `FRONT_DESK`). Mobile repair and DTV/4G field technicians share the `TECHNICIAN` role and are distinguished by skills and assignments. There is no customer login, no self-registration, no public customer portal, and no retail POS, payroll, or full accounting functionality.
 
@@ -277,4 +273,3 @@ ruff format --check .
 3. Build feature components under `src/features/<module>/`.
 4. Wire routes inside `src/app/(dashboard)/<module>/page.tsx`.
 5. Reuse UI primitives from `src/components/ui/`.
->>>>>>> e4d8b97 (feat: initialize monorepo structure with next.js frontend and fastapi backend)
