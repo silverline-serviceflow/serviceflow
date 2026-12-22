@@ -13,6 +13,7 @@ from app.main import create_application
 def test_settings() -> Settings:
     """Provide isolated test settings without depending on a local .env file."""
     return Settings(
+        _env_file=None,
         app_name="Silverline ServiceFlow API (Test)",
         app_env="test",
         debug=False,
