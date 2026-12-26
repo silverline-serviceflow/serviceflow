@@ -119,9 +119,14 @@ def _login_headers(client: TestClient, username: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
 
 
-def test_no_placeholder_dashboard_or_report_endpoints_are_mounted(client: TestClient) -> None:
+def test_three_role_dashboards_are_mounted_and_unapproved_reports_are_absent(
+    client: TestClient,
+) -> None:
     paths = set(client.get("/openapi.json").json()["paths"].keys())
-    assert not any("/dashboard" in path or "/report" in path for path in paths)
+    assert "/api/v1/dashboards/manager" in paths
+    assert "/api/v1/dashboards/technician" in paths
+    assert "/api/v1/dashboards/front-desk" in paths
+    assert not any("/reports" in path for path in paths)
 
 
 @pytest.mark.parametrize(

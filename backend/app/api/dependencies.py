@@ -44,6 +44,7 @@ from app.repositories.staff_users import (
     StaffUserRepository,
 )
 from app.services.auth import AuthService
+from app.services.dashboards import DashboardService, MockDashboardDataProvider
 from app.services.users import StaffUserAdminService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -134,6 +135,14 @@ def get_staff_user_admin_service(
 
 
 StaffUserAdminServiceDep = Annotated[StaffUserAdminService, Depends(get_staff_user_admin_service)]
+
+
+def get_dashboard_service() -> DashboardService:
+    """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
+    return DashboardService(provider=MockDashboardDataProvider())
+
+
+DashboardServiceDep = Annotated[DashboardService, Depends(get_dashboard_service)]
 
 
 def get_current_token_claims(

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.dependencies import SettingsDep
 from app.api.v1.endpoints.auth import router as auth_router
+from app.api.v1.endpoints.dashboards import router as dashboards_router
 from app.api.v1.endpoints.users import router as users_router
 from app.core.versioning import attach_api_version_header
 from app.schemas.health import ApiInfoResponse
@@ -11,6 +12,7 @@ from app.schemas.health import ApiInfoResponse
 api_router = APIRouter(dependencies=[Depends(attach_api_version_header)])
 api_router.include_router(auth_router)
 api_router.include_router(users_router)
+api_router.include_router(dashboards_router)
 
 
 @api_router.get("/", response_model=ApiInfoResponse, tags=["Meta"])
