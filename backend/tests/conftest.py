@@ -5,27 +5,151 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.dependencies import (
+    get_audit_log_repository,
+    get_failed_login_tracker_dep,
+    get_login_rate_limiter_dep,
+    get_role_repository,
+    get_staff_user_repository,
+    get_token_revocation_store_dep,
+)
 from app.core.config import Settings, get_settings
+from app.core.rbac import StaffRole
+from app.core.security import (
+    InMemoryFailedLoginTracker,
+    InMemoryLoginRateLimiter,
+    InMemoryTokenRevocationStore,
+    hash_password,
+)
 from app.main import create_application
+from app.repositories.staff_users import (
+    InMemoryAuditLogRepository,
+    InMemoryRoleRepository,
+    InMemoryStaffUserRepository,
+    StaffUserRecord,
+)
+
+TEST_JWT_SECRET = "TestOnlyJwtSigningKey_9f8e7d6c5b4a3210_Silverline!"
+TEST_STAFF_PASSWORD = "StaffPass#2026!Secure"
 
 
 @pytest.fixture()
 def test_settings() -> Settings:
     """Provide isolated test settings without depending on a local .env file."""
     return Settings(
+        _env_file=None,
         app_name="Silverline ServiceFlow API (Test)",
         app_env="test",
         debug=False,
         database_url="postgresql+psycopg://test_user:test_pass@localhost:5432/test_db",
         cors_origins=["http://localhost:3000"],
+        jwt_secret_key=TEST_JWT_SECRET,
+        jwt_algorithm="HS256",
+        jwt_access_token_expire_minutes=30,
     )
 
 
 @pytest.fixture()
-def client(test_settings: Settings) -> Iterator[TestClient]:
+def staff_user_repo() -> InMemoryStaffUserRepository:
+    """Isolated in-memory staff user repository for unit and API tests."""
+    return InMemoryStaffUserRepository()
+
+
+@pytest.fixture()
+def role_repo() -> InMemoryRoleRepository:
+    """Isolated in-memory role repository pre-seeded with the three standard roles."""
+    return InMemoryRoleRepository(preseed=True)
+
+
+@pytest.fixture()
+def audit_log_repo() -> InMemoryAuditLogRepository:
+    """Isolated in-memory append-only audit log repository per test."""
+    return InMemoryAuditLogRepository()
+
+
+@pytest.fixture()
+def token_revocation_store() -> InMemoryTokenRevocationStore:
+    """Isolated token revocation store per test."""
+    return InMemoryTokenRevocationStore()
+
+
+@pytest.fixture()
+def login_rate_limiter() -> InMemoryLoginRateLimiter:
+    """Isolated login rate limiter per test."""
+    return InMemoryLoginRateLimiter(max_attempts=20, max_ip_attempts=50, window_seconds=60)
+
+
+@pytest.fixture()
+def failed_login_tracker() -> InMemoryFailedLoginTracker:
+    """Isolated account-level failed-login tracker per test."""
+    return InMemoryFailedLoginTracker(max_attempts=10, window_seconds=900, lockout_seconds=300)
+
+
+@pytest.fixture()
+def seeded_staff_users(
+    staff_user_repo: InMemoryStaffUserRepository,
+) -> dict[str, StaffUserRecord]:
+    """Create synthetic staff accounts for each of the three approved roles plus an inactive one."""
+    password_hash = hash_password(TEST_STAFF_PASSWORD)
+    return {
+        "manager": staff_user_repo.create(
+            full_name="Amal Perera",
+            email="manager@silverline.example.com",
+            username="manager.user",
+            password_hash=password_hash,
+            phone="+94770000001",
+            roles=[StaffRole.MANAGER],
+            is_active=True,
+        ),
+        "technician": staff_user_repo.create(
+            full_name="Kasun Silva",
+            email="tech@silverline.example.com",
+            username="tech.user",
+            password_hash=password_hash,
+            phone="+94770000002",
+            roles=[StaffRole.TECHNICIAN],
+            is_active=True,
+        ),
+        "front_desk": staff_user_repo.create(
+            full_name="Nimali Fernando",
+            email="desk@silverline.example.com",
+            username="desk.user",
+            password_hash=password_hash,
+            phone="+94770000003",
+            roles=[StaffRole.FRONT_DESK],
+            is_active=True,
+        ),
+        "inactive": staff_user_repo.create(
+            full_name="Inactive Staff",
+            email="inactive@silverline.example.com",
+            username="inactive.user",
+            password_hash=password_hash,
+            phone=None,
+            roles=[StaffRole.TECHNICIAN],
+            is_active=False,
+        ),
+    }
+
+
+@pytest.fixture()
+def client(
+    test_settings: Settings,
+    staff_user_repo: InMemoryStaffUserRepository,
+    role_repo: InMemoryRoleRepository,
+    audit_log_repo: InMemoryAuditLogRepository,
+    token_revocation_store: InMemoryTokenRevocationStore,
+    login_rate_limiter: InMemoryLoginRateLimiter,
+    failed_login_tracker: InMemoryFailedLoginTracker,
+) -> Iterator[TestClient]:
     """Return a TestClient bound to a freshly configured FastAPI app."""
     app = create_application(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_role_repository] = lambda: role_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: audit_log_repo
+    app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
+    app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
     try:
         with TestClient(app) as test_client:
             yield test_client

@@ -1,12 +1,289 @@
-"""Reusable FastAPI dependencies for routes (DB session, future auth/RBAC)."""
+"""Reusable FastAPI dependencies for routes (DB session, authentication, and RBAC)."""
 
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.core.rbac import (
+    Permission,
+    StaffRole,
+    has_all_permissions,
+    has_any_role,
+)
+from app.core.reporting import (
+    DashboardScope,
+    VisibilityContext,
+    resolve_dashboard_visibility,
+)
+from app.core.security import (
+    AccessTokenClaims,
+    FailedLoginTracker,
+    LoginRateLimiter,
+    TokenRevocationStore,
+    UnconfiguredFailedLoginTracker,
+    UnconfiguredTokenRevocationStore,
+    get_failed_login_tracker,
+    get_login_rate_limiter,
+    get_token_revocation_store,
+)
 from app.db.session import get_db_session
+from app.repositories.sqlalchemy_security import (
+    SqlAlchemyAuditLogRepository,
+    SqlAlchemyRoleRepository,
+    SqlAlchemyStaffUserRepository,
+)
+from app.repositories.staff_users import (
+    AuditLogRepository,
+    RoleRepository,
+    StaffUserRecord,
+    StaffUserRepository,
+)
+from app.services.auth import AuthService
+from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.users import StaffUserAdminService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 DbSessionDep = Annotated[Session, Depends(get_db_session)]
+
+_bearer_scheme = HTTPBearer(
+    scheme_name="StaffBearerAuth",
+    description="Signed JWT access token returned by POST /api/v1/auth/login.",
+    auto_error=False,
+)
+
+
+def get_staff_user_repository(db: DbSessionDep) -> StaffUserRepository:
+    """Return the PostgreSQL SQLAlchemy staff user repository bound to the request session."""
+    return SqlAlchemyStaffUserRepository(db)
+
+
+def get_role_repository(db: DbSessionDep) -> RoleRepository:
+    """Return the PostgreSQL SQLAlchemy role catalog repository bound to the request session."""
+    return SqlAlchemyRoleRepository(db)
+
+
+def get_audit_log_repository(db: DbSessionDep) -> AuditLogRepository:
+    """Return the PostgreSQL SQLAlchemy append-only audit log repository."""
+    return SqlAlchemyAuditLogRepository(db)
+
+
+def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
+    """Return the configured token revocation store, failing closed if durable store is absent."""
+    if settings.token_revocation_backend == "memory":
+        return get_token_revocation_store()
+    return UnconfiguredTokenRevocationStore(settings.token_revocation_backend)
+
+
+def get_login_rate_limiter_dep() -> LoginRateLimiter:
+    """Return the active login rate limiter dependency."""
+    return get_login_rate_limiter()
+
+
+def get_failed_login_tracker_dep(settings: SettingsDep) -> FailedLoginTracker:
+    """Return the configured account-level failed-login tracker (fails closed until DB approved)."""
+    if settings.failed_login_backend == "memory":
+        return get_failed_login_tracker()
+    return UnconfiguredFailedLoginTracker(settings.failed_login_backend)
+
+
+StaffUserRepoDep = Annotated[StaffUserRepository, Depends(get_staff_user_repository)]
+RoleRepoDep = Annotated[RoleRepository, Depends(get_role_repository)]
+AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository)]
+TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
+LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
+FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
+
+
+def get_auth_service(
+    user_repo: StaffUserRepoDep,
+    revocation_store: TokenRevocationStoreDep,
+    failed_login_tracker: FailedLoginTrackerDep,
+    audit_repo: AuditLogRepoDep,
+    settings: SettingsDep,
+) -> AuthService:
+    """Construct the request-scoped AuthService."""
+    return AuthService(
+        user_repo=user_repo,
+        revocation_store=revocation_store,
+        settings=settings,
+        failed_login_tracker=failed_login_tracker,
+        audit_repo=audit_repo,
+    )
+
+
+AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+
+
+def get_staff_user_admin_service(
+    user_repo: StaffUserRepoDep,
+    role_repo: RoleRepoDep,
+    revocation_store: TokenRevocationStoreDep,
+    audit_repo: AuditLogRepoDep,
+) -> StaffUserAdminService:
+    """Construct the request-scoped StaffUserAdminService."""
+    return StaffUserAdminService(
+        user_repo=user_repo,
+        role_repo=role_repo,
+        revocation_store=revocation_store,
+        audit_repo=audit_repo,
+    )
+
+
+StaffUserAdminServiceDep = Annotated[StaffUserAdminService, Depends(get_staff_user_admin_service)]
+
+
+def get_dashboard_service() -> DashboardService:
+    """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
+    return DashboardService(provider=MockDashboardDataProvider())
+
+
+DashboardServiceDep = Annotated[DashboardService, Depends(get_dashboard_service)]
+
+
+def get_current_token_claims(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    auth_service: AuthServiceDep,
+) -> AccessTokenClaims:
+    """Extract, decode, and verify a non-revoked Bearer JWT from the Authorization header."""
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not credentials.credentials.strip()
+    ):
+        raise UnauthorizedError("Authentication required.", code="AUTHENTICATION_REQUIRED")
+    return auth_service.verify_bearer_token(credentials.credentials)
+
+
+CurrentTokenClaimsDep = Annotated[AccessTokenClaims, Depends(get_current_token_claims)]
+
+
+def get_current_active_user(
+    claims: CurrentTokenClaimsDep,
+    auth_service: AuthServiceDep,
+) -> StaffUserRecord:
+    """Resolve and verify the currently authenticated active staff user."""
+    return auth_service.resolve_active_user(claims)
+
+
+CurrentUserDep = Annotated[StaffUserRecord, Depends(get_current_active_user)]
+
+
+def require_roles(*allowed_roles: StaffRole) -> Callable[..., StaffUserRecord]:
+    """Build a FastAPI dependency enforcing that the active user holds an allowed role."""
+    if not allowed_roles:
+        raise ValueError("require_roles must specify at least one StaffRole.")
+    required = tuple(dict.fromkeys(allowed_roles))
+
+    def _dependency(current_user: CurrentUserDep) -> StaffUserRecord:
+        if not has_any_role(current_user.roles, required):
+            raise ForbiddenError(
+                "You do not have the required role to perform this action.",
+                code="INSUFFICIENT_ROLE",
+            )
+        return current_user
+
+    return _dependency
+
+
+def require_permissions(*required_permissions: Permission) -> Callable[..., StaffUserRecord]:
+    """Build a FastAPI dependency enforcing that the active user holds all required permissions."""
+    if not required_permissions:
+        raise ValueError("require_permissions must specify at least one Permission.")
+    required = tuple(dict.fromkeys(required_permissions))
+
+    def _dependency(current_user: CurrentUserDep) -> StaffUserRecord:
+        if not has_all_permissions(current_user.roles, required):
+            raise ForbiddenError(
+                "You do not have permission to perform this action.",
+                code="INSUFFICIENT_PERMISSIONS",
+            )
+        return current_user
+
+    return _dependency
+
+
+# Reusable role dependencies (KAN-199, KAN-201, KAN-202, KAN-203)
+require_manager = require_roles(StaffRole.MANAGER)
+require_technician = require_roles(StaffRole.TECHNICIAN)
+require_front_desk = require_roles(StaffRole.FRONT_DESK)
+
+ManagerUserDep = Annotated[StaffUserRecord, Depends(require_manager)]
+TechnicianUserDep = Annotated[StaffUserRecord, Depends(require_technician)]
+FrontDeskUserDep = Annotated[StaffUserRecord, Depends(require_front_desk)]
+
+# Reusable domain permission guards for M3, M4, M5, and M6 routers
+UserAdminDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.USERS_MANAGE, Permission.ROLES_ASSIGN)),
+]
+PartsApproverDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_APPROVE)),
+]
+JobAssignerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.JOBS_ASSIGN)),
+]
+DiagnosisRecorderDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.DIAGNOSIS_RECORD)),
+]
+PartsRequesterDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_REQUEST_CREATE)),
+]
+PartsConsumptionRecorderDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_CONSUMPTION_RECORD)),
+]
+PartsReturnRecorderDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_RETURN_RECORD)),
+]
+ServiceIntakeDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.SERVICE_REQUESTS_CREATE)),
+]
+PaymentRecorderDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PAYMENTS_RECORD)),
+]
+
+
+# Reusable dashboard & reporting visibility dependencies (M3-07 / KAN-185 foundation)
+def require_dashboard_visibility(
+    scope: DashboardScope,
+) -> Callable[..., VisibilityContext]:
+    """Build a FastAPI dependency enforcing role-scoped dashboard visibility."""
+
+    def _dependency(current_user: CurrentUserDep) -> VisibilityContext:
+        return resolve_dashboard_visibility(current_user, scope)
+
+    return _dependency
+
+
+ManagerDashboardVisibilityDep = Annotated[
+    VisibilityContext,
+    Depends(require_dashboard_visibility(DashboardScope.MANAGER)),
+]
+TechnicianDashboardVisibilityDep = Annotated[
+    VisibilityContext,
+    Depends(require_dashboard_visibility(DashboardScope.TECHNICIAN)),
+]
+FrontDeskDashboardVisibilityDep = Annotated[
+    VisibilityContext,
+    Depends(require_dashboard_visibility(DashboardScope.FRONT_DESK)),
+]
+ManagementReportViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.REPORTS_MANAGEMENT_VIEW)),
+]
+OperationalReportViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.REPORTS_OPERATIONAL_VIEW)),
+]
