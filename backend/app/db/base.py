@@ -16,7 +16,7 @@ class Base(DeclarativeBase):
     """Base class for all approved SQLAlchemy ORM models.
 
     Uses the naming conventions from docs/database/schema-baseline.md.
-    Business tables are intentionally omitted during project initialization.
+    Domain tables and security models share the same metadata.
     Schema baseline and migrations are coordinated by the team leader.
     """
 

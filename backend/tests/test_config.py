@@ -30,7 +30,9 @@ def _make_settings(**overrides: object) -> Settings:
     return Settings(**defaults)
 
 
-def test_default_database_url_matches_schema_baseline() -> None:
+def test_default_database_url_matches_schema_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Exercise defaults even when live integration tests supply a different URL.
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     settings = Settings(_env_file=None)
     assert (
         settings.database_url

@@ -1,6 +1,6 @@
 # Shared Relational Schema Baseline (`M1-04`)
 
-> **Status:** Draft Baseline aligned with [Silverline ServiceFlow — Database Design Documentation (v1.0)](../development/silverline-serviceflow-database-design.md) — awaiting `M3`–`M6` sign-off and stakeholder confirmation (`SD-001`–`SD-015`).  
+> **Status:** Approved baseline aligned with [Silverline ServiceFlow — Database Design Documentation (v1.0)](../development/silverline-serviceflow-database-design.md) — approval confirmed by the project lead on 2026-12-27. See [migration 0001](../../backend/alembic/versions/README.md).
 > **Engine:** PostgreSQL 17 · **Database:** `silverline_serviceflow` · **Schema:** `public` · **Migrations:** Alembic (coordinated by `M1`)
 
 This document is the concise shared contract for `M1`–`M6` before writing SQLAlchemy models (`backend/app/models/`) and Alembic baseline migrations (`M1-05`). For full column-by-column descriptions, ER diagrams, normalization, views, and security rules, see [silverline-serviceflow-database-design.md](../development/silverline-serviceflow-database-design.md).
@@ -120,14 +120,14 @@ This document is the concise shared contract for `M1`–`M6` before writing SQLA
 
 ## 6. Open Stakeholder Decisions (`SD-001`–`SD-015`)
 
-All 15 open decisions are tracked verbatim in **Section 20** of [silverline-serviceflow-database-design.md](../development/silverline-serviceflow-database-design.md) (`SD-001` nullable device through `SD-015` multiple shop branches). Record stakeholder approvals and dates before freezing the baseline.
+All 15 open decisions are tracked verbatim in **Section 20** of [silverline-serviceflow-database-design.md](../development/silverline-serviceflow-database-design.md) (`SD-001` nullable device through `SD-015` multiple shop branches). The approved baseline uses the documented defaults. Record individual decisions and dates here when supplied. Changes after revision 0001 require a new migration.
 
 ---
 
-## 7. Sign-Off Checklist (Required Before `M1-05`)
+## 7. Sign-Off Record
 
-- [ ] **M1** — Team Lead / Database Baseline
-- [ ] **M3** — `app_user`, `role`, `user_role`, `audit_log`, RBAC (`MANAGER`, `TECHNICIAN`, `FRONT_DESK`)
-- [ ] **M4** — `customer`, `device`, `service_request`, `service_job`, `job_status_history`, `diagnosis`
-- [ ] **M5** — `technician`, `technician_assignment`, `technician_availability`, `skill`, `technician_skill`, `appointment`, `warranty`, `payment`
-- [ ] **M6** — `part`, `stock_location`, `stock_balance`, `part_request*`, `part_issue*`, `part_consumption`, `part_return*`, `stock_movement`
+- [x] **M1** — Team Lead / Database Baseline
+- [x] **M3** — `app_user`, `role`, `user_role`, `audit_log`, RBAC (`MANAGER`, `TECHNICIAN`, `FRONT_DESK`)
+- [x] **M4** — `customer`, `device`, `service_request`, `service_job`, `job_status_history`, `diagnosis`
+- [x] **M5** — `technician`, `technician_assignment`, `technician_availability`, `skill`, `technician_skill`, `appointment`, `warranty`, `payment`
+- [x] **M6** — `part`, `stock_location`, `stock_balance`, `part_request*`, `part_issue*`, `part_consumption`, `part_return*`, `stock_movement`

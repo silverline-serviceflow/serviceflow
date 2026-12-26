@@ -125,7 +125,7 @@ adbms/ (silverline-serviceflow)
 - **Node.js** 20+ (LTS recommended) and **npm**
 - **Python** 3.11+
 - **Git**
-- **PostgreSQL 17** running via the team's separate Docker Compose environment (required only for `/health/ready` and future DB migrations)
+- **PostgreSQL 17** running via the team's separate Docker Compose environment (required only for `/health/ready` and database migrations)
 
 ---
 
@@ -205,7 +205,7 @@ Backend runs at `http://localhost:8000` (Swagger UI at `http://localhost:8000/do
 
 ## PostgreSQL Connection Configuration
 
-PostgreSQL 17 is maintained in a **separate team-managed Docker Compose environment**. Update `DATABASE_URL` in `backend/.env` with your local credentials:
+Use [the repository Docker Compose service](docs/database/docker-postgresql.md) and [apply the baseline migration](backend/alembic/versions/README.md). Update `DATABASE_URL` in `backend/.env` with your local credentials:
 
 ```env
 DATABASE_URL=postgresql+psycopg://<username>:<password>@localhost:5432/<database>
