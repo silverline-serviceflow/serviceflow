@@ -6,7 +6,6 @@ from pydantic import ValidationError
 from app.core.config import Settings
 
 _PROD_JWT_SECRET = "ProdStrongSecretKey_8c4a2f1e9b7d6053_Silverline2026!"
-_PROD_REDIS_URL = "rediss://:RedisStrongAuth!@redis.internal:6379/0"
 
 
 def _make_settings(**overrides: object) -> Settings:
@@ -25,8 +24,8 @@ def _make_settings(**overrides: object) -> Settings:
             "postgresql+psycopg://app_user:Str0ngDeployedDbPass!@db.internal:5432/silverline"
         )
         defaults["cors_origins"] = ["https://app.silverline.lk"]
-        defaults["token_revocation_backend"] = "redis"
-        defaults["token_revocation_redis_url"] = _PROD_REDIS_URL
+        defaults["token_revocation_backend"] = "database"
+        defaults["failed_login_backend"] = "database"
     defaults.update(overrides)
     return Settings(**defaults)
 
@@ -298,18 +297,18 @@ def test_jwt_secret_key_and_database_url_are_hidden_in_repr_and_model_dump() -> 
     settings = _make_settings(
         database_url="postgresql+psycopg://silverline:TopSecretDbPw!@db.internal:5432/silverline",
         jwt_secret_key="SuperSensitiveJwtKey_1234567890_ABCDEF!",
-        token_revocation_backend="redis",
-        token_revocation_redis_url="rediss://:RedisSecretPw!@redis.internal:6379/0",
+        token_revocation_backend="database",
+        failed_login_backend="database",
     )
     rendered_repr = repr(settings)
     dumped_dict = settings.model_dump()
     dumped_json = settings.model_dump_json()
 
-    for secret_value in ("SuperSensitiveJwtKey", "TopSecretDbPw!", "RedisSecretPw!"):
+    for secret_value in ("SuperSensitiveJwtKey", "TopSecretDbPw!"):
         assert secret_value not in rendered_repr
         assert secret_value not in dumped_json
 
-    for field_name in ("jwt_secret_key", "database_url", "token_revocation_redis_url"):
+    for field_name in ("jwt_secret_key", "database_url"):
         assert field_name not in rendered_repr
         assert field_name not in dumped_dict
         assert field_name not in dumped_json
@@ -360,7 +359,12 @@ def test_jwt_secret_enforces_algorithm_specific_min_byte_length(
         ("jwt_access_token_expire_minutes", 1441),
         ("jwt_issuer", "   "),
         ("jwt_audience", ""),
+        ("token_revocation_backend", "redis"),
         ("token_revocation_backend", "sqlite"),
+        ("failed_login_backend", "redis"),
+        ("failed_login_max_attempts", 0),
+        ("failed_login_window_seconds", 10),
+        ("failed_login_lockout_seconds", 5),
         ("auth_argon2_max_concurrency", 0),
         ("auth_argon2_max_concurrency", 33),
         ("auth_login_rate_limit_max_attempts", 0),
@@ -400,32 +404,21 @@ def test_staging_and_production_reject_weak_or_placeholder_jwt_secret(
 
 
 @pytest.mark.parametrize("deployed_env", ["staging", "production"])
-def test_staging_and_production_reject_in_memory_token_revocation(deployed_env: str) -> None:
+def test_staging_and_production_require_postgresql_revocation_and_failed_login_backends(
+    deployed_env: str,
+) -> None:
     with pytest.raises(ValidationError, match="TOKEN_REVOCATION_BACKEND"):
         _make_settings(
             app_env=deployed_env,
             debug=False,
-            database_url="postgresql+psycopg://prod:realpass@db.internal:5432/prod",
-            cors_origins=["https://app.silverline.lk"],
             token_revocation_backend="memory",
         )
 
-
-@pytest.mark.parametrize(
-    "bad_redis_url",
-    [
-        None,
-        "",
-        "http://redis.internal:6379/0",
-        "redis://",
-        "redis://redis host:6379/0",
-    ],
-)
-def test_redis_revocation_backend_requires_valid_redis_url(bad_redis_url: str | None) -> None:
-    with pytest.raises(ValidationError, match="TOKEN_REVOCATION_REDIS_URL"):
+    with pytest.raises(ValidationError, match="FAILED_LOGIN_BACKEND"):
         _make_settings(
-            token_revocation_backend="redis",
-            token_revocation_redis_url=bad_redis_url,
+            app_env=deployed_env,
+            debug=False,
+            failed_login_backend="memory",
         )
 
 
@@ -507,13 +500,6 @@ def test_settings_validation_errors_never_expose_secret_values() -> None:
                 "database_url": "mysql://u:LeakedDbPassProbe888@db.internal/app",
             },
             "LeakedDbPassProbe888",
-        ),
-        (
-            {
-                "token_revocation_backend": "redis",
-                "token_revocation_redis_url": "http://u:LeakedRedisProbe777@redis.internal:6379",
-            },
-            "LeakedRedisProbe777",
         ),
     ]
     for overrides, secret_probe in cases:

@@ -13,7 +13,8 @@ AppEnv = Literal["development", "staging", "production", "test"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 LogFormat = Literal["text", "json"]
 JwtAlgorithm = Literal["HS256", "HS384", "HS512"]
-TokenRevocationBackend = Literal["memory", "redis", "database"]
+TokenRevocationBackend = Literal["memory", "database"]
+FailedLoginBackend = Literal["memory", "database"]
 
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
 _PLACEHOLDER_DB_PASSWORDS = {
@@ -161,12 +162,12 @@ class Settings(BaseSettings):
     jwt_audience: str = Field(default="silverline-serviceflow-staff")
 
     token_revocation_backend: TokenRevocationBackend = Field(default="memory")
-    token_revocation_redis_url: str | None = Field(
-        default=None,
-        repr=False,
-        exclude=True,
-    )
     token_revocation_max_entries: int = Field(default=10_000, ge=100, le=1_000_000)
+
+    failed_login_backend: FailedLoginBackend = Field(default="memory")
+    failed_login_max_attempts: int = Field(default=5, ge=1, le=100)
+    failed_login_window_seconds: int = Field(default=900, ge=60, le=86400)
+    failed_login_lockout_seconds: int = Field(default=300, ge=30, le=86400)
 
     auth_argon2_max_concurrency: int = Field(default=4, ge=1, le=32)
     auth_argon2_acquire_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
@@ -219,21 +220,11 @@ class Settings(BaseSettings):
             return value.strip().upper()
         return value
 
-    @field_validator("token_revocation_backend", mode="before")
+    @field_validator("token_revocation_backend", "failed_login_backend", mode="before")
     @classmethod
-    def normalize_token_revocation_backend(cls, value: object) -> object:
+    def normalize_security_backend(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
-        return value
-
-    @field_validator("token_revocation_redis_url", mode="before")
-    @classmethod
-    def normalize_redis_url(cls, value: object) -> object:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            stripped = value.strip()
-            return stripped or None
         return value
 
     @field_validator("jwt_secret_key")
@@ -380,24 +371,9 @@ class Settings(BaseSettings):
                 f"'{self.jwt_algorithm}'."
             )
 
-        # Validate Redis URL format when redis revocation backend is selected.
-        if self.token_revocation_backend == "redis":
-            redis_url = self.token_revocation_redis_url or ""
-            if not redis_url or _has_control_or_whitespace(redis_url):
-                raise ValueError(
-                    "TOKEN_REVOCATION_REDIS_URL must be configured when "
-                    "TOKEN_REVOCATION_BACKEND is 'redis'."
-                )
-            parsed_redis = urlsplit(redis_url)
-            if parsed_redis.scheme.lower() not in {"redis", "rediss"} or not parsed_redis.hostname:
-                raise ValueError(
-                    "TOKEN_REVOCATION_REDIS_URL must use 'redis://' or 'rediss://' with a "
-                    "valid hostname."
-                )
-
-        # H-3, H-1, N-4: Enforce strong non-placeholder JWT secrets, durable revocation
-        # backends, non-placeholder DB passwords, and HTTPS non-localhost CORS in both
-        # staging and production.
+        # H-3, H-1, N-4: Enforce strong non-placeholder JWT secrets, durable PostgreSQL
+        # security backends, non-placeholder DB passwords, and HTTPS non-localhost CORS in
+        # both staging and production.
         if self.app_env in {"staging", "production"}:
             lowered_secret = self.jwt_secret_key.lower()
             char_classes = sum(
@@ -421,10 +397,16 @@ class Settings(BaseSettings):
                     f"APP_ENV is '{self.app_env}'."
                 )
 
-            if self.token_revocation_backend == "memory":
+            if self.token_revocation_backend != "database":
                 raise ValueError(
-                    "TOKEN_REVOCATION_BACKEND cannot be 'memory' when APP_ENV is "
-                    f"'{self.app_env}'; configure a durable backend ('redis' or 'database')."
+                    "TOKEN_REVOCATION_BACKEND must be 'database' (PostgreSQL) when APP_ENV is "
+                    f"'{self.app_env}'."
+                )
+
+            if self.failed_login_backend != "database":
+                raise ValueError(
+                    "FAILED_LOGIN_BACKEND must be 'database' (PostgreSQL) when APP_ENV is "
+                    f"'{self.app_env}'."
                 )
 
             parsed_db = urlsplit(self.database_url)

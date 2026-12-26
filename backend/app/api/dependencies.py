@@ -180,7 +180,7 @@ def require_permissions(*required_permissions: Permission) -> Callable[..., Staf
 
 
 # Reusable role dependencies (KAN-199, KAN-201, KAN-202, KAN-203)
-require_manager = require_roles(StaffRole.OWNER_MANAGER)
+require_manager = require_roles(StaffRole.MANAGER)
 require_technician = require_roles(StaffRole.TECHNICIAN)
 require_front_desk = require_roles(StaffRole.FRONT_DESK)
 

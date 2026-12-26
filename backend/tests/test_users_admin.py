@@ -143,8 +143,8 @@ def test_duplicate_username_and_email_rejected_case_insensitively(
         [],
         ["PARTS_CONTROLLER"],
         ["CUSTOMER"],
-        ["MANAGER"],
-        ["OWNER_MANAGER", "SUPERADMIN"],
+        ["OWNER_MANAGER"],
+        ["MANAGER", "SUPERADMIN"],
     ],
 )
 def test_invalid_roles_rejected_on_create_and_role_update(
@@ -189,11 +189,14 @@ def test_manager_can_list_filter_sort_and_view_staff_users_and_roles(
 
     roles_resp = client.get("/api/v1/users/roles", headers=headers)
     assert roles_resp.status_code == 200
-    assert {r["role_name"] for r in roles_resp.json()} == {
-        "OWNER_MANAGER",
+    roles_payload = roles_resp.json()
+    assert {r["role_name"] for r in roles_payload} == {
+        "MANAGER",
         "TECHNICIAN",
         "FRONT_DESK",
     }
+    display_by_name = {r["role_name"]: r["display_name"] for r in roles_payload}
+    assert display_by_name["MANAGER"] == "Owner / Manager"
 
     list_resp = client.get(
         "/api/v1/users",
@@ -369,7 +372,7 @@ def test_non_manager_and_unauthenticated_cannot_administer_users_or_roles(
             },
         ),
         ("PATCH", f"/api/v1/users/{target.user_id}/status", {"is_active": False}),
-        ("PUT", f"/api/v1/users/{target.user_id}/roles", {"roles": ["OWNER_MANAGER"]}),
+        ("PUT", f"/api/v1/users/{target.user_id}/roles", {"roles": ["MANAGER"]}),
     ]
 
     for method, path, payload in requests_to_check:

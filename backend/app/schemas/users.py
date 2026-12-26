@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.core.rbac import StaffRole
+from app.core.rbac import ROLE_DISPLAY_NAMES, StaffRole
 from app.repositories.staff_users import RoleRecord
 
 _USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,59}$")
@@ -28,19 +28,21 @@ class RoleSummary(BaseModel):
 
     role_id: UUID
     role_name: StaffRole
-    description: str
+    display_name: str
+    description: str | None = None
 
     @classmethod
     def from_record(cls, record: RoleRecord) -> "RoleSummary":
         return cls(
             role_id=record.role_id,
             role_name=record.role_name,
+            display_name=ROLE_DISPLAY_NAMES[record.role_name],
             description=record.description,
         )
 
 
 class CreateStaffUserRequest(BaseModel):
-    """Payload for OWNER_MANAGER creation of an internal staff account (KAN-192)."""
+    """Payload for MANAGER creation of an internal staff account (KAN-192)."""
 
     model_config = ConfigDict(extra="forbid")
 

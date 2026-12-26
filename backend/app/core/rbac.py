@@ -1,7 +1,7 @@
 """Canonical staff roles, permission matrix, and standard role seeding helpers.
 
 Silverline ServiceFlow is a staff-only portal with exactly three approved roles:
-- OWNER_MANAGER
+- MANAGER (display name: "Owner / Manager")
 - TECHNICIAN
 - FRONT_DESK
 """
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 class StaffRole(StrEnum):
     """The three approved internal staff roles for Silverline ServiceFlow."""
 
-    OWNER_MANAGER = "OWNER_MANAGER"
+    MANAGER = "MANAGER"
     TECHNICIAN = "TECHNICIAN"
     FRONT_DESK = "FRONT_DESK"
 
@@ -34,7 +34,7 @@ class StandardRoleDefinition:
 
 STANDARD_ROLE_DEFINITIONS: tuple[StandardRoleDefinition, ...] = (
     StandardRoleDefinition(
-        role_name=StaffRole.OWNER_MANAGER,
+        role_name=StaffRole.MANAGER,
         display_name="Owner / Manager",
         description=(
             "Overall operational control, staff user and role administration, "
@@ -58,6 +58,10 @@ STANDARD_ROLE_DEFINITIONS: tuple[StandardRoleDefinition, ...] = (
         ),
     ),
 )
+
+ROLE_DISPLAY_NAMES: dict[StaffRole, str] = {
+    role_def.role_name: role_def.display_name for role_def in STANDARD_ROLE_DEFINITIONS
+}
 
 APPROVED_ROLE_NAMES: frozenset[str] = frozenset(role.value for role in StaffRole)
 
@@ -114,7 +118,7 @@ class Permission(StrEnum):
 
 
 ROLE_PERMISSIONS: dict[StaffRole, frozenset[Permission]] = {
-    StaffRole.OWNER_MANAGER: frozenset(
+    StaffRole.MANAGER: frozenset(
         {
             Permission.USERS_MANAGE,
             Permission.ROLES_ASSIGN,

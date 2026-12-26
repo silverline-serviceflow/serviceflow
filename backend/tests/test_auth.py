@@ -129,17 +129,24 @@ def test_jwt_issue_and_decode_round_trip(test_settings: Settings) -> None:
     user_id = uuid.uuid4()
     issued = create_access_token(
         user_id=user_id,
-        roles=[StaffRole.OWNER_MANAGER],
+        roles=[StaffRole.MANAGER],
+        settings=test_settings,
+    )
+    second = create_access_token(
+        user_id=user_id,
+        roles=[StaffRole.MANAGER],
         settings=test_settings,
     )
 
     assert issued.token_type == "bearer"
     assert issued.expires_in == test_settings.jwt_access_token_expire_minutes * 60
+    assert issued.jti != second.jti
+    uuid.UUID(issued.jti)
 
     claims = decode_access_token(issued.access_token, test_settings)
     assert claims.sub == user_id
     assert claims.jti == issued.jti
-    assert claims.roles == (StaffRole.OWNER_MANAGER,)
+    assert claims.roles == (StaffRole.MANAGER,)
     assert claims.iss == test_settings.jwt_issuer
     assert claims.aud == test_settings.jwt_audience
     assert claims.token_type == "access"
@@ -221,7 +228,7 @@ def test_jwt_rejects_algorithm_confusion_attacks(test_settings: Settings) -> Non
     base_payload = {
         "sub": str(uuid.uuid4()),
         "jti": str(uuid.uuid4()),
-        "roles": ["OWNER_MANAGER"],
+        "roles": ["MANAGER"],
         "token_type": "access",
         "tgen": 0,
         "iat": now_i,
@@ -265,6 +272,7 @@ def test_jwt_rejects_algorithm_confusion_attacks(test_settings: Settings) -> Non
         {"tgen": -1},
         {"sub": "not-a-uuid"},
         {"jti": "   "},
+        {"jti": "not-a-uuid"},
         {"aud": ["silverline-serviceflow-staff", "other-aud"]},
     ],
 )
@@ -376,7 +384,7 @@ def test_staff_login_succeeds_with_username_and_email_case_insensitively(
     assert body["access_token"]
     assert body["user"]["user_id"] == str(manager.user_id)
     assert body["user"]["username"] == "manager.user"
-    assert body["user"]["roles"] == ["OWNER_MANAGER"]
+    assert body["user"]["roles"] == ["MANAGER"]
     assert body["user"]["last_login_at"] is not None
     assert "password_hash" not in body["user"]
     assert TEST_STAFF_PASSWORD not in by_username.text
@@ -656,13 +664,13 @@ def test_default_unconfigured_repositories_and_durable_revocation_fail_closed_sa
     assert role_exc.value.code == "AUTH_SERVICE_UNAVAILABLE"
     assert "M1-05" not in role_exc.value.message
 
-    # H-1: UnconfiguredTokenRevocationStore fails closed safely when redis/database not bound.
-    durable_store = UnconfiguredTokenRevocationStore("redis")
+    # H-1: UnconfiguredTokenRevocationStore fails closed safely when database store not bound.
+    durable_store = UnconfiguredTokenRevocationStore("database")
     with pytest.raises(ServiceUnavailableError) as rev_exc:
         durable_store.is_token_revoked("jti-1")
     assert rev_exc.value.status_code == 503
     assert rev_exc.value.code == "AUTH_SERVICE_UNAVAILABLE"
-    assert "redis" not in rev_exc.value.message.lower()
+    assert "database" not in rev_exc.value.message.lower()
 
 
 def test_auth_endpoints_emit_no_store_cache_headers_on_success_and_all_errors(
@@ -1180,35 +1188,32 @@ def test_http_fail_closed_for_unconfigured_role_repo_and_durable_revocation_and_
     }
     assert "M1-05" not in roles_resp.text
 
-    # 2. Unconfigured durable revocation store (redis) fails closed via HTTP /login and /me.
-    redis_settings = test_settings.model_copy(
-        update={
-            "token_revocation_backend": "redis",
-            "token_revocation_redis_url": "rediss://redis.internal:6379/0",
-        }
+    # 2. Unconfigured durable revocation store (database) fails closed via HTTP /login and /me.
+    db_revocation_settings = test_settings.model_copy(
+        update={"token_revocation_backend": "database"}
     )
-    app_redis = create_application(settings=redis_settings)
-    app_redis.dependency_overrides[get_settings] = lambda: redis_settings
-    app_redis.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app_db_rev = create_application(settings=db_revocation_settings)
+    app_db_rev.dependency_overrides[get_settings] = lambda: db_revocation_settings
+    app_db_rev.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
     # Intentionally do NOT override get_token_revocation_store_dep!
     signed_tok = create_access_token(
         user_id=seeded_staff_users["manager"].user_id,
-        roles=[StaffRole.OWNER_MANAGER],
-        settings=redis_settings,
+        roles=[StaffRole.MANAGER],
+        settings=db_revocation_settings,
     ).access_token
-    with TestClient(app_redis) as c_redis:
-        login_503 = c_redis.post(
+    with TestClient(app_db_rev) as c_db_rev:
+        login_503 = c_db_rev.post(
             "/api/v1/auth/login",
             json={"username": "manager.user", "password": TEST_STAFF_PASSWORD},
         )
-        me_503 = c_redis.get(
+        me_503 = c_db_rev.get(
             "/api/v1/auth/me",
             headers={"Authorization": f"Bearer {signed_tok}"},
         )
     for resp in (login_503, me_503):
         assert resp.status_code == 503
         assert resp.json()["code"] == "AUTH_SERVICE_UNAVAILABLE"
-        assert "redis" not in resp.text.lower()
+        assert "database" not in resp.text.lower()
         assert resp.headers.get("cache-control") == "no-store"
 
     # 3. HTTP 503 AUTH_BUSY + Retry-After when Argon2 concurrency limiter is saturated.
@@ -1265,7 +1270,7 @@ def test_logout_rejects_missing_expired_malformed_and_deactivated_user_tokens(
     # Expired token
     expired = create_access_token(
         user_id=seeded_staff_users["manager"].user_id,
-        roles=[StaffRole.OWNER_MANAGER],
+        roles=[StaffRole.MANAGER],
         settings=test_settings,
         expires_delta=timedelta(minutes=5),
         now=datetime.now(UTC) - timedelta(hours=1),

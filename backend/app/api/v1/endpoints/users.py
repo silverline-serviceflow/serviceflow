@@ -55,7 +55,7 @@ def create_staff_user(
     admin: UserAdminDep,
     service: StaffUserAdminServiceDep,
 ) -> StaffUserSummary:
-    """Create a new internal staff account with validated approved roles (OWNER_MANAGER only)."""
+    """Create a new internal staff account with validated approved roles (MANAGER only)."""
     created = service.create_staff_user(
         actor=admin,
         full_name=payload.full_name,

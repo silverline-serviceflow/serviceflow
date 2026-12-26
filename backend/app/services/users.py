@@ -165,9 +165,9 @@ class StaffUserAdminService:
         """Assign validated approved roles to a staff account."""
         validated_roles = self._validate_configured_roles(roles)
 
-        if actor.user_id == target_user_id and StaffRole.OWNER_MANAGER not in validated_roles:
+        if actor.user_id == target_user_id and StaffRole.MANAGER not in validated_roles:
             raise BusinessRuleError(
-                "Cannot remove your own OWNER_MANAGER role.",
+                "Cannot remove your own MANAGER role.",
                 code="SELF_ROLE_LOCKOUT_FORBIDDEN",
             )
 

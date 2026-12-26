@@ -82,7 +82,7 @@ def seeded_staff_users(
             username="manager.user",
             password_hash=password_hash,
             phone="+94770000001",
-            roles=[StaffRole.OWNER_MANAGER],
+            roles=[StaffRole.MANAGER],
             is_active=True,
         ),
         "technician": staff_user_repo.create(

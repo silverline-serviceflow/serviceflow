@@ -307,6 +307,7 @@ def decode_access_token(token: str, settings: Settings) -> AccessTokenClaims:
 
     try:
         user_id = uuid.UUID(raw_sub)
+        uuid.UUID(raw_jti)
         parsed_roles = tuple(StaffRole(role) for role in raw_roles)
     except ValueError as exc:
         raise UnauthorizedError(
@@ -328,7 +329,7 @@ def decode_access_token(token: str, settings: Settings) -> AccessTokenClaims:
 
 
 class TokenRevocationStore(Protocol):
-    """Contract for JWT logout/revocation tracking (Redis or approved DB table in prod)."""
+    """Contract for JWT logout/revocation tracking (PostgreSQL in staging/production)."""
 
     def revoke_token(self, jti: str, expires_at: datetime) -> None:
         """Record a token identifier as revoked until its natural expiration."""
@@ -409,8 +410,7 @@ class InMemoryTokenRevocationStore:
 
     Limitations:
     - State is process-local only and does NOT persist across restarts or multiple workers.
-    - Staging and production deployments MUST use a durable shared backend (Redis with
-      non-resetting user generations or an approved PostgreSQL schema table).
+    - Staging and production deployments MUST use the approved PostgreSQL revocation backend.
     """
 
     _CAPACITY_CLIENT_MESSAGE = "Authentication service is temporarily unavailable."
@@ -561,8 +561,8 @@ class InMemoryLoginRateLimiter:
 
     Limitations:
     - State is process-local only and NOT shared across multiple Uvicorn/Gunicorn workers or
-      containers. Multi-worker staging/production deployments MUST enforce distributed rate
-      limiting via Redis or an ingress/reverse proxy.
+      containers. IP-based login rate limiting in staging/production is handled by the
+      reverse proxy / API gateway; shared account-level failed-login tracking uses PostgreSQL.
     """
 
     def __init__(

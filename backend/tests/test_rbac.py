@@ -118,9 +118,7 @@ def _build_rbac_test_app(
 
     @app.post("/probe/manager-or-desk")
     def probe_manager_or_desk(
-        user: StaffUserRecord = Depends(
-            require_roles(StaffRole.OWNER_MANAGER, StaffRole.FRONT_DESK)
-        ),
+        user: StaffUserRecord = Depends(require_roles(StaffRole.MANAGER, StaffRole.FRONT_DESK)),
     ) -> dict[str, str]:
         executed_actions.append("manager-or-desk")
         return {"actor": user.username}
@@ -141,9 +139,9 @@ def _login_headers(client: TestClient, username: str) -> dict[str, str]:
 # KAN-198: Standard three roles seeding and validation
 # ---------------------------------------------------------------------------
 def test_only_three_approved_roles_exist() -> None:
-    assert APPROVED_ROLE_NAMES == {"OWNER_MANAGER", "TECHNICIAN", "FRONT_DESK"}
+    assert APPROVED_ROLE_NAMES == {"MANAGER", "TECHNICIAN", "FRONT_DESK"}
     assert len(list(StaffRole)) == 3
-    for disallowed in ("PARTS_CONTROLLER", "MANAGER", "CUSTOMER", "ADMIN"):
+    for disallowed in ("PARTS_CONTROLLER", "OWNER_MANAGER", "CUSTOMER", "ADMIN"):
         with pytest.raises(ValueError):
             StaffRole(disallowed)
 
@@ -160,7 +158,7 @@ def test_seed_and_load_standard_roles_are_idempotent() -> None:
     assert [r.role_id for r in first] == [r.role_id for r in second]
     loaded = load_standard_roles(empty_repo)
     assert set(loaded.keys()) == {
-        StaffRole.OWNER_MANAGER,
+        StaffRole.MANAGER,
         StaffRole.TECHNICIAN,
         StaffRole.FRONT_DESK,
     }
@@ -174,7 +172,7 @@ def test_dependency_factories_reject_empty_requirements() -> None:
 
 
 def test_role_permission_matrix_respects_boundaries() -> None:
-    manager_perms = permissions_for_roles([StaffRole.OWNER_MANAGER])
+    manager_perms = permissions_for_roles([StaffRole.MANAGER])
     tech_perms = permissions_for_roles([StaffRole.TECHNICIAN])
     desk_perms = permissions_for_roles([StaffRole.FRONT_DESK])
 
