@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import main as main_module
+from app import models as models_module  # noqa: F401 - registers finalized M3 security models
 from app.api.dependencies import DbSessionDep
 from app.core.config import Settings, get_settings
 from app.db import (
@@ -51,7 +52,24 @@ def _reset_engine_caches() -> Iterator[None]:
 
 def test_base_metadata_uses_schema_baseline_naming_conventions() -> None:
     assert Base.metadata.naming_convention == NAMING_CONVENTION
-    assert len(Base.metadata.tables) == 0
+    assert set(Base.metadata.tables.keys()) == {"app_user", "role", "user_role", "audit_log"}
+
+    app_user_table = Base.metadata.tables["app_user"]
+    role_table = Base.metadata.tables["role"]
+    user_role_table = Base.metadata.tables["user_role"]
+    audit_log_table = Base.metadata.tables["audit_log"]
+
+    assert app_user_table.primary_key.name == "pk_app_user"
+    assert role_table.primary_key.name == "pk_role"
+    assert user_role_table.primary_key.name == "pk_user_role"
+    assert audit_log_table.primary_key.name == "pk_audit_log"
+    assert {idx.name for idx in app_user_table.indexes} >= {
+        "uq_app_user_email_ci",
+        "uq_app_user_username_ci",
+    }
+    assert {
+        c.name for c in role_table.constraints if c.__class__.__name__ == "CheckConstraint"
+    } >= {"ck_role_role_name_allowed"}
 
     isolated = MetaData(naming_convention=NAMING_CONVENTION)
     Table(
@@ -81,7 +99,7 @@ def test_base_metadata_uses_schema_baseline_naming_conventions() -> None:
     assert "uq_child_item_code" in uq_names
     assert "ck_child_item_positive_qty" in ck_names
     assert "idx_child_item_parent_id" in idx_names
-    assert len(Base.metadata.tables) == 0
+    assert set(Base.metadata.tables.keys()) == {"app_user", "role", "user_role", "audit_log"}
 
 
 def test_get_engine_passes_pool_and_timeout_settings(monkeypatch: pytest.MonkeyPatch) -> None:
