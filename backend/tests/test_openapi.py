@@ -35,6 +35,9 @@ def test_openapi_docs_disabled_in_production_while_routes_remain_active() -> Non
         debug=False,
         database_url="postgresql+psycopg://prod_user:Str0ngProdPass!@db.internal:5432/silverline",
         cors_origins=["https://app.silverline.lk"],
+        jwt_secret_key="ProdStrongSecretKey_8c4a2f1e9b7d6053_Silverline2026!",
+        token_revocation_backend="redis",
+        token_revocation_redis_url="rediss://redis.internal:6379/0",
     )
     with _client_for(settings) as client:
         for path in ("/openapi.json", "/docs", "/redoc"):
@@ -52,8 +55,11 @@ def test_staging_disables_docs_by_default_and_allows_explicit_override() -> None
         _env_file=None,
         app_env="staging",
         debug=False,
-        database_url="postgresql+psycopg://staging:secret@db.internal:5432/silverline_staging",
+        database_url="postgresql+psycopg://staging:StgStr0ngDbPass!2026@db.internal:5432/silverline_staging",
         cors_origins=["https://staging.silverline.lk"],
+        jwt_secret_key="StagingStrongKey_7f6e5d4c3b2a1098_Silverline2026!",
+        token_revocation_backend="redis",
+        token_revocation_redis_url="rediss://redis.staging.internal:6379/0",
     )
     with _client_for(staging_default) as client:
         assert client.get("/openapi.json").status_code == 404
@@ -65,8 +71,11 @@ def test_staging_disables_docs_by_default_and_allows_explicit_override() -> None
         app_env="staging",
         debug=False,
         enable_docs=True,
-        database_url="postgresql+psycopg://staging:secret@db.internal:5432/silverline_staging",
+        database_url="postgresql+psycopg://staging:StgStr0ngDbPass!2026@db.internal:5432/silverline_staging",
         cors_origins=["https://staging.silverline.lk"],
+        jwt_secret_key="StagingStrongKey_7f6e5d4c3b2a1098_Silverline2026!",
+        token_revocation_backend="redis",
+        token_revocation_redis_url="rediss://redis.staging.internal:6379/0",
     )
     with _client_for(staging_enabled) as client:
         assert client.get("/openapi.json").status_code == 200

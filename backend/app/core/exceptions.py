@@ -63,6 +63,43 @@ class BadRequestError(AppError):
         )
 
 
+class UnauthorizedError(AppError):
+    """HTTP 401 application error for missing, invalid, or expired authentication."""
+
+    def __init__(
+        self,
+        message: str = "Authentication required.",
+        code: str = "AUTHENTICATION_REQUIRED",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        merged_headers = {"WWW-Authenticate": "Bearer"}
+        if headers:
+            merged_headers.update(headers)
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code=code,
+            headers=merged_headers,
+        )
+
+
+class ForbiddenError(AppError):
+    """HTTP 403 application error for authenticated users lacking permission."""
+
+    def __init__(
+        self,
+        message: str = "You do not have permission to perform this action.",
+        code: str = "FORBIDDEN",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_403_FORBIDDEN,
+            code=code,
+            headers=headers,
+        )
+
+
 class NotFoundError(AppError):
     """HTTP 404 application error for missing resources."""
 
@@ -109,6 +146,39 @@ class UnprocessableEntityError(AppError):
         super().__init__(
             message=message,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code=code,
+            headers=headers,
+        )
+
+
+class BusinessRuleError(UnprocessableEntityError):
+    """HTTP 422 application error for domain business-rule violations."""
+
+    def __init__(
+        self,
+        message: str = "Business rule violation.",
+        code: str = "BUSINESS_RULE_VIOLATION",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code=code,
+            headers=headers,
+        )
+
+
+class TooManyRequestsError(AppError):
+    """HTTP 429 application error for throttled/rate-limited requests."""
+
+    def __init__(
+        self,
+        message: str = "Too many requests. Please try again later.",
+        code: str = "RATE_LIMIT_EXCEEDED",
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             code=code,
             headers=headers,
         )

@@ -86,3 +86,33 @@ class RequestIDMiddleware:
                     },
                 )
             reset_request_id(token)
+
+
+class AuthNoStoreMiddleware:
+    """Pure ASGI middleware enforcing Cache-Control: no-store on ALL auth responses (N-2).
+
+    Applied at the ASGI layer so centrally generated error responses (401, 403, 422, 429,
+    500, 503) as well as 200 OK responses under `/api/v1/auth/*` always carry no-store headers.
+    """
+
+    def __init__(self, app: ASGIApp, *, auth_prefix: str = "/api/v1/auth") -> None:
+        self.app = app
+        self._auth_prefix = auth_prefix.rstrip("/")
+        self._auth_prefix_slash = f"{self._auth_prefix}/"
+
+    def _is_auth_path(self, path: str) -> bool:
+        return path == self._auth_prefix or path.startswith(self._auth_prefix_slash)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not self._is_auth_path(scope.get("path", "")):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Cache-Control"] = "no-store"
+                headers["Pragma"] = "no-cache"
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
