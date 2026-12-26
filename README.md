@@ -6,6 +6,16 @@ Internal staff-only service management and parts accountability system for Silve
 
 ---
 
+## Continuous integration
+
+[ServiceFlow CI](.github/workflows/foundation.yml) runs on pull requests targeting
+`develop` or `main`, pushes to either branch, and manual runs in GitHub Actions.
+
+- **Frontend** installs locked dependencies, runs ESLint and TypeScript checks, and builds Next.js.
+- **Backend and PostgreSQL 17** runs Ruff, tests a clean migration and rollback, repeats role seeding, recreates the container with its volume intact, and runs pytest against the migrated database.
+
+The workflow generates a temporary database password on the runner. No shared database credentials are required.
+
 ## Technology Stack
 
 | Layer | Technologies |
