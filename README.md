@@ -6,6 +6,16 @@ Internal staff-only service management and parts accountability system for Silve
 
 ---
 
+## Continuous integration
+
+[ServiceFlow CI](.github/workflows/foundation.yml) runs on pull requests targeting
+`develop` or `main`, pushes to either branch, and manual runs in GitHub Actions.
+
+- **Frontend** installs locked dependencies, runs ESLint and TypeScript checks, and builds Next.js.
+- **Backend and PostgreSQL 17** runs Ruff, tests a clean migration and rollback, repeats role seeding, recreates the container with its volume intact, and runs pytest against the migrated database.
+
+The workflow generates a temporary database password on the runner. No shared database credentials are required.
+
 ## Technology Stack
 
 | Layer | Technologies |
@@ -125,7 +135,7 @@ adbms/ (silverline-serviceflow)
 - **Node.js** 20+ (LTS recommended) and **npm**
 - **Python** 3.11+
 - **Git**
-- **PostgreSQL 17** running via the team's separate Docker Compose environment (required only for `/health/ready` and future DB migrations)
+- **PostgreSQL 17** running via the team's separate Docker Compose environment (required only for `/health/ready` and database migrations)
 
 ---
 
@@ -205,7 +215,7 @@ Backend runs at `http://localhost:8000` (Swagger UI at `http://localhost:8000/do
 
 ## PostgreSQL Connection Configuration
 
-PostgreSQL 17 is maintained in a **separate team-managed Docker Compose environment**. Update `DATABASE_URL` in `backend/.env` with your local credentials:
+Use [the repository Docker Compose service](docs/database/docker-postgresql.md) and [apply the baseline migration](backend/alembic/versions/README.md). Update `DATABASE_URL` in `backend/.env` with your local credentials:
 
 ```env
 DATABASE_URL=postgresql+psycopg://<username>:<password>@localhost:5432/<database>

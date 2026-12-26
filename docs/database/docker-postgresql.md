@@ -31,7 +31,11 @@ docker compose logs -f postgres
 
 Wait until the status shows `healthy` (verified by `pg_isready`).
 
-## 3. Test Local Connectivity
+## 3. Apply the schema and test local connectivity
+
+If port 5432 is occupied, set `POSTGRES_PORT=5433` in the root `.env` and use the same port in `backend/.env` for `DATABASE_URL`. Existing volumes keep their original database credentials. Changing the environment file alone will not rotate them.
+
+Follow the [migration guide](../../backend/alembic/versions/README.md) to create the tables and verify the roles before running integration tests.
 
 Using `psql` inside the container:
 ```powershell
@@ -55,6 +59,6 @@ docker compose down
 
 ## Security Notes
 
-- Port `5432` is bound to `127.0.0.1` only so the database is not exposed on your local network.
+- The configured host port (default `5432`) is bound to `127.0.0.1` only so the database is not exposed on your local network.
 - Never commit `.env` or real passwords.
 - `docker-compose.yml` fails fast if `POSTGRES_PASSWORD` is unset.

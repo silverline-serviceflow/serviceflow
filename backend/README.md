@@ -123,14 +123,15 @@ See `docs/api/README.md` for full contracts and authorization matrices.
 - Request-scoped sessions roll back uncommitted changes on any unhandled exception and always close in `finally`; repositories/services own explicit commits.
 - Database connection/availability failures (`OperationalError` connection states, `InterfaceError`, `DisconnectionError`, pool `TimeoutError`) are translated by centralized exception handlers into safe HTTP `503` responses (`{"detail": "Database service is temporarily unavailable.", "code": "DATABASE_UNAVAILABLE"}`) without leaking SQL or credentials.
 - Alembic is configured in `alembic.ini` and `alembic/env.py` to use `Base.metadata` and `Settings.database_url`.
-- **No Alembic baseline migration is created in M3:** The Team Lead owns `M1-05` (baseline schema migration and standard role seeding) as well as review/approval of `docs/database/auth-security-schema-proposal.md`.
+- [Revision 0001](alembic/versions/README.md) creates the 29 approved tables and three staff roles. The 25 domain tables in `app/models/domain.py` share metadata with the security ORM models.
 
 ### Running Against Local Docker PostgreSQL 17
 
 1. Follow `docs/database/docker-postgresql.md` to configure your local untracked root `.env` (`POSTGRES_DB=silverline_serviceflow`, `POSTGRES_USER=serviceflow_app`, `POSTGRES_PASSWORD=<local-password>`) and start PostgreSQL 17 with `docker compose up -d`.
 2. Configure your local untracked `backend/.env` so `DATABASE_URL` matches the same credentials and port.
    - **Note for local port conflicts (e.g., native Windows PostgreSQL on `5432`):** Override `POSTGRES_PORT=5433` in your local untracked root `.env` and use `localhost:5433` in your local untracked `backend/.env` without modifying tracked repository defaults.
-3. Start FastAPI (`uvicorn app.main:app --reload`) and verify `GET http://localhost:8000/health/ready` returns `{"status":"ready","database":"connected"}`.
+3. From the backend environment run `python -m alembic upgrade head` and `python -m app.db.seed`.
+4. Start FastAPI (`uvicorn app.main:app --reload`) and verify `GET http://localhost:8000/health/ready` returns `{"status":"ready","database":"connected"}`.
 
 ## Quality & Testing Commands
 

@@ -52,7 +52,37 @@ def _reset_engine_caches() -> Iterator[None]:
 
 def test_base_metadata_uses_schema_baseline_naming_conventions() -> None:
     assert Base.metadata.naming_convention == NAMING_CONVENTION
-    assert set(Base.metadata.tables.keys()) == {"app_user", "role", "user_role", "audit_log"}
+    assert set(Base.metadata.tables) == {
+        "customer",
+        "device",
+        "service_request",
+        "service_job",
+        "job_status_history",
+        "diagnosis",
+        "technician",
+        "technician_assignment",
+        "technician_availability",
+        "skill",
+        "technician_skill",
+        "appointment",
+        "part",
+        "stock_location",
+        "stock_balance",
+        "part_request",
+        "part_request_item",
+        "part_issue",
+        "part_issue_item",
+        "part_consumption",
+        "part_return",
+        "part_return_item",
+        "stock_movement",
+        "warranty",
+        "payment",
+        "app_user",
+        "role",
+        "user_role",
+        "audit_log",
+    }
 
     app_user_table = Base.metadata.tables["app_user"]
     role_table = Base.metadata.tables["role"]
@@ -71,6 +101,7 @@ def test_base_metadata_uses_schema_baseline_naming_conventions() -> None:
         c.name for c in role_table.constraints if c.__class__.__name__ == "CheckConstraint"
     } >= {"ck_role_role_name_allowed"}
 
+    registered = set(Base.metadata.tables)
     isolated = MetaData(naming_convention=NAMING_CONVENTION)
     Table(
         "parent_item",
@@ -99,7 +130,7 @@ def test_base_metadata_uses_schema_baseline_naming_conventions() -> None:
     assert "uq_child_item_code" in uq_names
     assert "ck_child_item_positive_qty" in ck_names
     assert "idx_child_item_parent_id" in idx_names
-    assert set(Base.metadata.tables.keys()) == {"app_user", "role", "user_role", "audit_log"}
+    assert set(Base.metadata.tables) == registered
 
 
 def test_get_engine_passes_pool_and_timeout_settings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -414,3 +445,24 @@ def test_postgres_session_rollback_and_close() -> None:
     assert exists is None
     with pytest.raises(StopIteration):
         next(gen2)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not RUN_DB_INTEGRATION, reason="Requires a migrated PostgreSQL 17 database")
+def test_migrated_baseline_and_roles() -> None:
+    from sqlalchemy import inspect
+
+    from app.core.rbac import APPROVED_ROLE_NAMES
+
+    with get_engine().connect() as conn:
+        assert set(Base.metadata.tables) <= set(inspect(conn).get_table_names())
+        assert set(conn.scalars(text("SELECT role_name FROM role"))) == APPROVED_ROLE_NAMES
+        indexes = set(
+            conn.scalars(text("SELECT indexname FROM pg_indexes WHERE schemaname='public'"))
+        )
+        assert {
+            "uq_active_job_technician",
+            "uq_active_technician_custody_location",
+            "uq_app_user_email_ci",
+            "uq_app_user_username_ci",
+        } <= indexes

@@ -8,6 +8,7 @@ Create Date: ${create_date}
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+${imports if imports else ""}
 from alembic import op
 
 # revision identifiers, used by Alembic.
