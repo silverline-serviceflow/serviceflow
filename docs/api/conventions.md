@@ -27,7 +27,7 @@ This document defines the shared REST API conventions for **M2 (Frontend)** and 
   "username": "amal.perera",
   "phone": "+94770000001",
   "is_active": true,
-  "roles": ["OWNER_MANAGER"],
+  "roles": ["MANAGER"],
   "created_at": "2026-12-26T10:15:00Z",
   "last_login_at": "2026-12-26T18:00:00Z"
 }
@@ -88,8 +88,9 @@ Use `BusinessRuleError(message="...", code="...")` for domain rules that pass sc
 | `404` | `NotFoundError` | `NOT_FOUND` | Missing resource |
 | `409` | `ConflictError` | `CONFLICT` | Uniqueness or concurrency conflict (`DUPLICATE_USERNAME`, `DUPLICATE_EMAIL`) |
 | `422` | `BusinessRuleError` / `RequestValidationError` | `BUSINESS_RULE_VIOLATION` / `VALIDATION_ERROR` | Domain rule failure vs payload validation |
+| `429` | `TooManyRequestsError` | `RATE_LIMIT_EXCEEDED` / `ACCOUNT_TEMPORARILY_LOCKED` | Includes `Retry-After` header |
 | `500` | Unhandled exception handler | `INTERNAL_SERVER_ERROR` | Logged once with `request_id` and traceback server-side; generic client body |
-| `503` | `ServiceUnavailableError` / DB connectivity handler | `SERVICE_UNAVAILABLE` / `DATABASE_UNAVAILABLE` | Safe transient unavailability |
+| `503` | `ServiceUnavailableError` / DB connectivity handler | `SERVICE_UNAVAILABLE` / `DATABASE_UNAVAILABLE` / `AUTH_SERVICE_UNAVAILABLE` / `AUTH_BUSY` | Safe transient unavailability (`AUTH_BUSY` includes `Retry-After`) |
 
 ---
 

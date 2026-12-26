@@ -7,8 +7,10 @@
 ## Documentation Index
 
 - [conventions.md](conventions.md) — Shared success responses, error envelopes, pagination, sorting, filtering, versioning, and deprecation standards (`M3-06`).
-- [authorization-matrix.md](authorization-matrix.md) — Three-role RBAC permission matrix and FastAPI dependency usage (`M3-04`).
-- [dashboard-reporting-contract.md](dashboard-reporting-contract.md) — Proposed role-based dashboard & reporting API contract pending M1/M2 sign-off and M1-09/M4–M6 dependencies (`M3-07`).
+- [auth-contract.md](auth-contract.md) — Staff authentication (`Bearer` JWT) and user administration API contract (`M3-03`, `M3-05`).
+- [authorization-matrix.md](authorization-matrix.md) — Three-role RBAC permission & endpoint-level authorization matrix for M1/M2/M4/M5/M6 review (`M3-04`).
+- [dashboard-reporting-contract.md](dashboard-reporting-contract.md) — Role-specific mock dashboard API contracts and `M1-09` live view swap-in plan (`M3-07`).
+- [auth-security-schema-proposal.md](../database/auth-security-schema-proposal.md) — Proposed PostgreSQL 17 tables/columns for durable JWT revocation and shared account failed-login tracking (awaiting Team Lead approval).
 
 ## Implemented Endpoints
 
@@ -22,17 +24,25 @@
 ### Staff Authentication (`M3-03`)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/v1/auth/login` | Public (staff-only) | Authenticate active staff account and issue signed Bearer JWT |
-| `GET` | `/api/v1/auth/me` | Bearer JWT | Retrieve current active staff user profile |
-| `POST` | `/api/v1/auth/logout` | Bearer JWT | Revoke current access token |
+| `POST` | `/api/v1/auth/login` | Public (staff-only) | Authenticate active staff account and issue signed Bearer JWT (`Cache-Control: no-store`) |
+| `GET` | `/api/v1/auth/me` | Bearer JWT | Retrieve current active staff user profile and assigned roles |
+| `POST` | `/api/v1/auth/logout` | Bearer JWT | Revoke current access token (`jti`) |
 
-### Staff User & Role Administration (`M3-05`, `OWNER_MANAGER` only)
+### Staff User & Role Administration (`M3-05`, `MANAGER` only)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/api/v1/users` | `OWNER_MANAGER` | Create internal staff account |
-| `GET` | `/api/v1/users` | `OWNER_MANAGER` | Paginated, sorted, filtered staff user list |
-| `GET` | `/api/v1/users/{user_id}` | `OWNER_MANAGER` | Retrieve staff user details |
-| `PATCH` | `/api/v1/users/{user_id}/status` | `OWNER_MANAGER` | Activate or deactivate staff account |
-| `PUT` | `/api/v1/users/{user_id}/roles` | `OWNER_MANAGER` | Assign approved roles (`OWNER_MANAGER`, `TECHNICIAN`, `FRONT_DESK`) |
+| `GET` | `/api/v1/users/roles` | `MANAGER` | List the three approved roles (`MANAGER`, `TECHNICIAN`, `FRONT_DESK`) |
+| `POST` | `/api/v1/users` | `MANAGER` | Create internal staff account with one or more approved roles |
+| `GET` | `/api/v1/users` | `MANAGER` | Paginated, sorted, filtered staff user list |
+| `GET` | `/api/v1/users/{user_id}` | `MANAGER` | Retrieve staff user details |
+| `PATCH` | `/api/v1/users/{user_id}/status` | `MANAGER` | Activate or deactivate staff account |
+| `PUT` | `/api/v1/users/{user_id}/roles` | `MANAGER` | Assign approved roles (`MANAGER`, `TECHNICIAN`, `FRONT_DESK`) |
 
-> **Governance note:** There are no customer login or public self-registration endpoints. Staff user persistence currently runs behind repository protocols until `M1-05` delivers the approved PostgreSQL schema baseline.
+### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/dashboards/manager` | `MANAGER` | Owner / Manager operational summary (`data_source: "mock"`) |
+| `GET` | `/api/v1/dashboards/technician` | `TECHNICIAN` | Technician-scoped assigned jobs, appointments, and custody (`data_source: "mock"`) |
+| `GET` | `/api/v1/dashboards/front-desk` | `FRONT_DESK` | Front Desk service intake counters and recent requests (`data_source: "mock"`) |
+
+> **Governance note:** There are no customer login or public self-registration endpoints. SQLAlchemy ORM models and PostgreSQL repositories are implemented for the four finalized security/audit tables (`app_user`, `role`, `user_role`, `audit_log`), while the baseline Alembic migration (`M1-05`) and durable revocation/lockout schema additions remain under Team Lead governance.

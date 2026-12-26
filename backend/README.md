@@ -1,6 +1,6 @@
 # Silverline ServiceFlow – Backend
 
-Python FastAPI + Pydantic v2 + SQLAlchemy 2.x + Psycopg 3 + Alembic foundation.
+Python FastAPI + Pydantic v2 + SQLAlchemy 2.x + Psycopg 3 + Alembic backend foundation and M3 core service APIs.
 
 ## Prerequisites
 
@@ -56,12 +56,15 @@ Backend runs at `http://localhost:8000` (OpenAPI docs at `http://localhost:8000/
 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Staff access token lifetime in minutes (`5`–`1440`) |
 | `JWT_ISSUER` | `silverline-serviceflow-api` | Expected JWT `iss` claim |
 | `JWT_AUDIENCE` | `silverline-serviceflow-staff` | Expected JWT `aud` claim |
-| `TOKEN_REVOCATION_BACKEND` | `memory` | Token revocation backend (`memory`, `redis`, or `database`). `memory` is allowed only in `development`/`test`; `staging` and `production` require a durable backend (`redis` or `database`) |
-| `TOKEN_REVOCATION_REDIS_URL` | `rediss://:secret@redis.internal:6379/0` | Required when `TOKEN_REVOCATION_BACKEND=redis` (excluded from `repr`/`model_dump`) |
+| `TOKEN_REVOCATION_BACKEND` | `memory` | PostgreSQL-only durable revocation toggle (`memory` or `database`). `memory` is allowed only in `development`/`test`; `staging` and `production` require `database` |
 | `TOKEN_REVOCATION_MAX_ENTRIES` | `10000` | Upper bound for in-memory revocation entries (`100`–`1000000`) |
+| `FAILED_LOGIN_BACKEND` | `memory` | Account-level failed-login tracking backend (`memory` or `database`). `memory` is allowed only in `development`/`test`; `staging` and `production` require `database` |
+| `FAILED_LOGIN_MAX_ATTEMPTS` | `5` | Consecutive failed login attempts per staff account before temporary lockout (`1`–`100`) |
+| `FAILED_LOGIN_WINDOW_SECONDS` | `900` | Failed-login counting window in seconds (`60`–`86400`) |
+| `FAILED_LOGIN_LOCKOUT_SECONDS` | `300` | Account lockout cooldown duration in seconds (`30`–`86400`) |
 | `AUTH_ARGON2_MAX_CONCURRENCY` | `4` | Max concurrent Argon2id hash/verify operations per process (`1`–`32`) |
 | `AUTH_ARGON2_ACQUIRE_TIMEOUT_SECONDS` | `2.0` | Seconds to wait for an Argon2id slot before returning HTTP `503 AUTH_BUSY` |
-| `AUTH_LOGIN_RATE_LIMIT_ENABLED` | `true` | Enables built-in process-local sliding-window login rate limiting |
+| `AUTH_LOGIN_RATE_LIMIT_ENABLED` | `true` | Enables built-in process-local sliding-window login rate limiting for local development/single-process setups |
 | `AUTH_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | `10` | Max login attempts per `(client_ip, canonical_account)` pair within the sliding window (`1`–`1000`) |
 | `AUTH_LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS` | `20` | Max login attempts per `client_ip` across all accounts within the sliding window (`1`–`2000`) |
 | `AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Login rate-limit sliding window in seconds (`10`–`3600`) |
@@ -72,7 +75,8 @@ Backend runs at `http://localhost:8000` (OpenAPI docs at `http://localhost:8000/
 When `APP_ENV` is `staging` or `production`, startup validation fails fast unless:
 
 - `JWT_SECRET_KEY` is a high-entropy, non-placeholder secret meeting the RFC 7518 §3.2 minimum byte length for `JWT_ALGORITHM` (`32` bytes for `HS256`, `48` for `HS384`, `64` for `HS512`)
-- `TOKEN_REVOCATION_BACKEND` is a durable backend (`redis` or `database`), **not** `memory`
+- `TOKEN_REVOCATION_BACKEND=database` (PostgreSQL; `memory` is rejected; Redis is not used)
+- `FAILED_LOGIN_BACKEND=database` (PostgreSQL; `memory` is rejected)
 - `DATABASE_URL` includes a non-placeholder password (at least 8 characters, not a weak/placeholder value such as `change_me`, `password`, or `secret`)
 - All `CORS_ORIGINS` entries use `https://` and do not target `localhost` / `127.0.0.1` / `::1`
 
@@ -82,24 +86,27 @@ When `APP_ENV=production`, startup validation additionally requires:
 - `ENABLE_DOCS` is not `true` (OpenAPI `/docs`, `/redoc`, and `/openapi.json` are disabled)
 - `DB_ECHO=false`
 
-### External Infrastructure Requirements for Multi-Worker Deployments
+### Multi-Worker & External Infrastructure Architecture
 
-- **Durable Token Revocation (`H-1` / `N-1`):** `InMemoryTokenRevocationStore` is strictly for single-process local development and automated tests; it never resets user generation counters and fails closed on capacity exhaustion, but state does not survive restarts or span workers. Staging and production require provisioning either a shared **Redis** instance (with `rediss://` TLS and non-expiring user generation keys) or an approved PostgreSQL revocation/generation column coordinated with `M1`; until provisioned, non-memory backends fail closed with HTTP `503`.
-- **Distributed Login Rate Limiting (`H-2` / `N-3`):** The built-in `InMemoryLoginRateLimiter` is **process-local** and does not share counters across multiple Uvicorn/Gunicorn workers or nodes. Multi-worker staging and production deployments must enforce distributed rate limiting at the reverse proxy/ingress (e.g., Nginx, Cloudflare, API gateway) or via a shared Redis backend, and explicitly set `TRUSTED_PROXY_IPS` so forwarded client IPs are resolved safely without trusting arbitrary `X-Forwarded-For` headers.
+- **Durable JWT Revocation & Shared Account Lockout (PostgreSQL-only):** `InMemoryTokenRevocationStore` and `InMemoryFailedLoginTracker` are strictly for single-process local development and automated tests. Staging and production enforce `TOKEN_REVOCATION_BACKEND=database` and `FAILED_LOGIN_BACKEND=database`, which fail closed (`HTTP 503 AUTH_SERVICE_UNAVAILABLE`) until the Team Lead approves and migrates the proposed PostgreSQL security tables documented in `docs/database/auth-security-schema-proposal.md`.
+- **IP-Based Login Rate Limiting (Reverse Proxy / API Gateway):** The built-in `InMemoryLoginRateLimiter` is process-local and not shared across multiple Uvicorn/Gunicorn workers. Multi-worker staging and production deployments enforce IP-based login rate limiting at the reverse proxy / API gateway and explicitly configure `TRUSTED_PROXY_IPS` so FastAPI only accepts `X-Forwarded-For` from trusted proxy hops.
 
 Do not commit `.env`.
 
-## Initial Endpoints
+## Implemented Endpoints
 
-- `GET /health/live` — Liveness probe (no database required)
-- `GET /health/ready` — Readiness probe (`SELECT 1` against PostgreSQL; HTTP 503 if unavailable)
-- `GET /api/v1/` — API identification metadata
+- **Operational probes:** `GET /health/live`, `GET /health/ready`, `GET /api/v1/`
+- **Staff authentication (`M3-03`):** `POST /api/v1/auth/login`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout` (all emit `Cache-Control: no-store` and `Pragma: no-cache`)
+- **Staff user & role administration (`M3-05`, `MANAGER` only):** `GET /api/v1/users/roles`, `POST /api/v1/users`, `GET /api/v1/users`, `GET /api/v1/users/{user_id}`, `PATCH /api/v1/users/{user_id}/status`, `PUT /api/v1/users/{user_id}/roles`
+- **Role-specific dashboards (`M3-07`, mock data initially):** `GET /api/v1/dashboards/manager`, `GET /api/v1/dashboards/technician`, `GET /api/v1/dashboards/front-desk`
+
+See `docs/api/README.md` for full contracts and authorization matrices.
 
 ## Observability, OpenAPI & Error Contract
 
 - **Request tracing (`X-Request-ID`):** Every HTTP response (including errors and CORS preflight responses) carries an `X-Request-ID` header. Safe incoming `X-Request-ID` headers (`[A-Za-z0-9._-]`, max 128 chars) are propagated; missing or unsafe values are replaced with a generated UUID4. `X-Request-ID` is allowed and exposed via CORS.
 - **Structured logging:** Logs include `request_id` correlation and structured HTTP metadata (`method`, `path`, `status_code`, `duration_ms`), using human-readable text in `development`/`test` and single-line JSON in `staging`/`production`. Unhandled HTTP 500 errors emit a single error log containing the traceback and `request_id`.
-- **Standard error responses:** Application and HTTP errors preserve response headers (such as `Allow` or `WWW-Authenticate`) and follow the contract:
+- **Standard error responses:** Application and HTTP errors preserve response headers (such as `Allow`, `Retry-After`, or `WWW-Authenticate`) and follow the contract:
   ```json
   {
     "detail": "Error message",
@@ -111,11 +118,12 @@ Do not commit `.env`.
 ## Database & Alembic Governance
 
 - SQLAlchemy declarative `Base` lives in `app/db/base.py` and configures `MetaData(naming_convention=NAMING_CONVENTION)` aligned with `docs/database/schema-baseline.md` (`pk_`, `fk_`, `uq_`, `ck_`, `idx_`).
+- Finalized M3 security & audit ORM models (`app_user`, `role`, `user_role`, `audit_log`) live in `app/models/security.py`, with PostgreSQL SQLAlchemy repositories in `app/repositories/sqlalchemy_security.py`.
 - Engine creation (`get_engine`), shutdown disposal (`dispose_engine`, invoked in FastAPI `lifespan`), connectivity probing (`check_database_connectivity`), and request-scoped sessions (`get_db_session` / `DbSessionDep`) live in `app/db/session.py` and `app/api/dependencies.py`.
-- Request-scoped sessions roll back uncommitted changes on any unhandled exception and always close in `finally`; service methods own explicit commits.
+- Request-scoped sessions roll back uncommitted changes on any unhandled exception and always close in `finally`; repositories/services own explicit commits.
 - Database connection/availability failures (`OperationalError` connection states, `InterfaceError`, `DisconnectionError`, pool `TimeoutError`) are translated by centralized exception handlers into safe HTTP `503` responses (`{"detail": "Database service is temporarily unavailable.", "code": "DATABASE_UNAVAILABLE"}`) without leaking SQL or credentials.
 - Alembic is configured in `alembic.ini` and `alembic/env.py` to use `Base.metadata` and `Settings.database_url`.
-- **No business tables or migrations** are included in this initialization. Coordinate the initial schema baseline with the team leader.
+- **No Alembic baseline migration is created in M3:** The Team Lead owns `M1-05` (baseline schema migration and standard role seeding) as well as review/approval of `docs/database/auth-security-schema-proposal.md`.
 
 ### Running Against Local Docker PostgreSQL 17
 
@@ -132,7 +140,7 @@ ruff check .
 ruff format --check .
 ```
 
-The default `pytest` suite mocks/isolates database access so unit tests run cleanly offline without requiring PostgreSQL. To run the opt-in live PostgreSQL 17 integration tests against your running Docker database:
+The default `pytest` suite isolates database access so unit and repository tests run cleanly offline without requiring PostgreSQL. To run the opt-in live PostgreSQL 17 integration tests against your running Docker database:
 
 ```powershell
 $env:RUN_DB_INTEGRATION_TESTS = "1"
