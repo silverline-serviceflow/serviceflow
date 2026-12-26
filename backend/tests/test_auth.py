@@ -12,6 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import (
+    get_audit_log_repository,
+    get_failed_login_tracker_dep,
     get_login_rate_limiter_dep,
     get_role_repository,
     get_staff_user_repository,
@@ -24,6 +26,7 @@ from app.core.security import (
     _STATIC_DUMMY_PASSWORD_HASH,
     MAX_PASSWORD_LENGTH,
     Argon2ConcurrencyLimiter,
+    InMemoryFailedLoginTracker,
     InMemoryLoginRateLimiter,
     InMemoryTokenRevocationStore,
     UnconfiguredTokenRevocationStore,
@@ -37,6 +40,7 @@ from app.core.security import (
 )
 from app.main import create_application
 from app.repositories.staff_users import (
+    InMemoryAuditLogRepository,
     InMemoryStaffUserRepository,
     StaffUserRecord,
     UnconfiguredRoleRepository,
@@ -643,6 +647,8 @@ def test_default_unconfigured_repositories_and_durable_revocation_fail_closed_sa
     app = create_application(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: UnconfiguredStaffUserRepository()
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker()
     with TestClient(app) as raw_client:
         login_resp = raw_client.post(
             "/api/v1/auth/login",
@@ -685,8 +691,10 @@ def test_auth_endpoints_emit_no_store_cache_headers_on_success_and_all_errors(
     app = create_application(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: tight_limiter
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker()
 
     @app.get("/api/v1/auth/probe-403")
     def probe_403() -> None:
@@ -751,6 +759,10 @@ def test_auth_endpoints_emit_no_store_cache_headers_on_success_and_all_errors(
     raw_app.dependency_overrides[get_settings] = lambda: test_settings
     raw_app.dependency_overrides[get_staff_user_repository] = lambda: (
         UnconfiguredStaffUserRepository()
+    )
+    raw_app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
+    raw_app.dependency_overrides[get_failed_login_tracker_dep] = lambda: (
+        InMemoryFailedLoginTracker()
     )
     with TestClient(raw_app) as raw_client:
         resp_503 = raw_client.post(
@@ -903,8 +915,10 @@ def test_login_rate_limiter_enforces_429_before_running_argon2(
     app = create_application(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: tight_limiter
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker()
 
     verify_calls = 0
     real_verify = auth_service_module.verify_password
@@ -1025,8 +1039,12 @@ def test_n3_rate_limiter_isolates_client_ips_collapses_aliases_and_blocks_sprayi
     app = create_application(settings=proxy_settings)
     app.dependency_overrides[get_settings] = lambda: proxy_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: limiter
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker(
+        max_attempts=50,
+    )
 
     with TestClient(app, client=("127.0.0.1", 50000)) as proxy_client:
         # 1. Attacker IP 203.0.113.10 alternates username + email alias of manager.user.
@@ -1151,8 +1169,12 @@ def test_n3_rate_limiter_sliding_window_recovery_capacity_fail_safe_and_disabled
     app = create_application(settings=disabled_settings)
     app.dependency_overrides[get_settings] = lambda: disabled_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: tight
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker(
+        max_attempts=50,
+    )
     with TestClient(app) as no_limit_client:
         for _ in range(3):
             resp = no_limit_client.post(
@@ -1173,6 +1195,12 @@ def test_http_fail_closed_for_unconfigured_role_repo_and_durable_revocation_and_
     app_default_roles = create_application(settings=test_settings)
     app_default_roles.dependency_overrides[get_settings] = lambda: test_settings
     app_default_roles.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app_default_roles.dependency_overrides[get_audit_log_repository] = lambda: (
+        InMemoryAuditLogRepository()
+    )
+    app_default_roles.dependency_overrides[get_failed_login_tracker_dep] = lambda: (
+        InMemoryFailedLoginTracker()
+    )
     app_default_roles.dependency_overrides[get_role_repository] = lambda: (
         UnconfiguredRoleRepository()
     )
@@ -1202,6 +1230,10 @@ def test_http_fail_closed_for_unconfigured_role_repo_and_durable_revocation_and_
     app_db_rev = create_application(settings=db_revocation_settings)
     app_db_rev.dependency_overrides[get_settings] = lambda: db_revocation_settings
     app_db_rev.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app_db_rev.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
+    app_db_rev.dependency_overrides[get_failed_login_tracker_dep] = lambda: (
+        InMemoryFailedLoginTracker()
+    )
     # Intentionally do NOT override get_token_revocation_store_dep!
     signed_tok = create_access_token(
         user_id=seeded_staff_users["manager"].user_id,
@@ -1230,6 +1262,10 @@ def test_http_fail_closed_for_unconfigured_role_repo_and_durable_revocation_and_
     app_busy = create_application(settings=busy_settings)
     app_busy.dependency_overrides[get_settings] = lambda: busy_settings
     app_busy.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app_busy.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
+    app_busy.dependency_overrides[get_failed_login_tracker_dep] = lambda: (
+        InMemoryFailedLoginTracker()
+    )
     app_busy.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app_busy.dependency_overrides[get_role_repository] = lambda: UnconfiguredRoleRepository()
 

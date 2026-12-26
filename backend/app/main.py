@@ -14,6 +14,7 @@ from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, AuthNoStoreMiddleware, RequestIDMiddleware
 from app.core.security import (
     configure_argon2_limiter,
+    configure_failed_login_tracker,
     configure_login_rate_limiter,
     configure_token_revocation_store,
 )
@@ -50,6 +51,11 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         max_ip_attempts=resolved_settings.auth_login_rate_limit_ip_max_attempts,
         window_seconds=resolved_settings.auth_login_rate_limit_window_seconds,
         max_buckets=resolved_settings.auth_login_rate_limit_max_buckets,
+    )
+    configure_failed_login_tracker(
+        max_attempts=resolved_settings.failed_login_max_attempts,
+        window_seconds=resolved_settings.failed_login_window_seconds,
+        lockout_seconds=resolved_settings.failed_login_lockout_seconds,
     )
 
     docs_enabled = resolved_settings.docs_enabled

@@ -672,8 +672,159 @@ class InMemoryLoginRateLimiter:
             self._buckets.clear()
 
 
+class FailedLoginTracker(Protocol):
+    """Contract for shared account-level failed-login tracking (PostgreSQL in staging/prod)."""
+
+    def check_locked(self, *, account_key: str) -> None:
+        """Raise TooManyRequestsError if the account is currently in a failed-login cooldown."""
+
+    def record_failure(self, *, account_key: str, client_ip: str | None = None) -> int:
+        """Record a failed login attempt and activate cooldown if threshold is reached."""
+
+    def clear_failures(self, *, account_key: str) -> None:
+        """Clear accumulated failed-login state after a successful authentication."""
+
+
+class UnconfiguredFailedLoginTracker:
+    """Fail-closed placeholder until Team Lead approves the PostgreSQL failed-login table."""
+
+    _CLIENT_MESSAGE = "Authentication service is temporarily unavailable."
+
+    def __init__(self, backend_name: str) -> None:
+        self._backend_name = backend_name
+
+    def _fail(self) -> None:
+        logger.error(
+            "Configured shared failed-login backend '%s' is not yet provisioned.",
+            self._backend_name,
+        )
+        raise ServiceUnavailableError(
+            message=self._CLIENT_MESSAGE,
+            code="AUTH_SERVICE_UNAVAILABLE",
+        )
+
+    def check_locked(self, *, account_key: str) -> None:
+        self._fail()
+
+    def record_failure(self, *, account_key: str, client_ip: str | None = None) -> int:
+        self._fail()
+        return 0
+
+    def clear_failures(self, *, account_key: str) -> None:
+        self._fail()
+
+
+@dataclass(slots=True)
+class _AccountFailureState:
+    attempts: deque[float]
+    locked_until: float | None = None
+
+
+class InMemoryFailedLoginTracker:
+    """Bounded in-memory account-level failed-login tracker for development/test only.
+
+    Staging and production deployments MUST use the approved PostgreSQL failed-login table
+    (`FAILED_LOGIN_BACKEND=database`) so account cooldowns are shared across all workers.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_attempts: int = 5,
+        window_seconds: int = 900,
+        lockout_seconds: int = 300,
+        max_entries: int = 10_000,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1.")
+        if window_seconds < 1 or lockout_seconds < 1:
+            raise ValueError("window_seconds and lockout_seconds must be at least 1.")
+        if max_entries < 1:
+            raise ValueError("max_entries must be at least 1.")
+        self._lock = threading.Lock()
+        self._max_attempts = max_attempts
+        self._window_seconds = window_seconds
+        self._lockout_seconds = lockout_seconds
+        self._max_entries = max_entries
+        self._clock = clock or time.monotonic
+        self._states: dict[str, _AccountFailureState] = {}
+
+    def _prune_stale_locked(self, now: float) -> None:
+        cutoff = now - self._window_seconds
+        stale_keys = []
+        for key, state in self._states.items():
+            while state.attempts and state.attempts[0] <= cutoff:
+                state.attempts.popleft()
+            if state.locked_until is not None and state.locked_until <= now:
+                state.locked_until = None
+            if not state.attempts and state.locked_until is None:
+                stale_keys.append(key)
+        for key in stale_keys:
+            del self._states[key]
+
+    def check_locked(self, *, account_key: str) -> None:
+        now = self._clock()
+        normalized = account_key.strip().lower() or "unknown"
+        with self._lock:
+            state = self._states.get(normalized)
+            if state is None:
+                return
+            if state.locked_until is not None and state.locked_until > now:
+                retry_after = max(1, math.ceil(state.locked_until - now))
+                logger.warning("Account login temporarily locked due to repeated failures.")
+                raise TooManyRequestsError(
+                    message="Too many failed login attempts. Please try again later.",
+                    code="ACCOUNT_TEMPORARILY_LOCKED",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            if state.locked_until is not None and state.locked_until <= now:
+                state.locked_until = None
+
+    def record_failure(self, *, account_key: str, client_ip: str | None = None) -> int:
+        del client_ip
+        now = self._clock()
+        cutoff = now - self._window_seconds
+        normalized = account_key.strip().lower() or "unknown"
+        with self._lock:
+            if normalized not in self._states and len(self._states) >= self._max_entries:
+                self._prune_stale_locked(now)
+                if len(self._states) >= self._max_entries:
+                    logger.warning(
+                        "In-memory failed-login tracker reached capacity (%d); failing safe.",
+                        self._max_entries,
+                    )
+                    raise TooManyRequestsError(
+                        message="Too many failed login attempts. Please try again later.",
+                        code="ACCOUNT_TEMPORARILY_LOCKED",
+                        headers={"Retry-After": str(self._lockout_seconds)},
+                    )
+            state = self._states.get(normalized)
+            if state is None:
+                state = _AccountFailureState(attempts=deque())
+                self._states[normalized] = state
+            while state.attempts and state.attempts[0] <= cutoff:
+                state.attempts.popleft()
+            state.attempts.append(now)
+            count = len(state.attempts)
+            if count >= self._max_attempts:
+                state.locked_until = now + self._lockout_seconds
+            return count
+
+    def clear_failures(self, *, account_key: str) -> None:
+        normalized = account_key.strip().lower() or "unknown"
+        with self._lock:
+            self._states.pop(normalized, None)
+
+    def clear(self) -> None:
+        """Reset all tracked failed-login states (intended for test isolation)."""
+        with self._lock:
+            self._states.clear()
+
+
 _DEFAULT_TOKEN_REVOCATION_STORE = InMemoryTokenRevocationStore()
 _DEFAULT_LOGIN_RATE_LIMITER = InMemoryLoginRateLimiter()
+_DEFAULT_FAILED_LOGIN_TRACKER = InMemoryFailedLoginTracker()
 
 
 def configure_token_revocation_store(*, max_entries: int) -> InMemoryTokenRevocationStore:
@@ -701,6 +852,22 @@ def configure_login_rate_limiter(
     return _DEFAULT_LOGIN_RATE_LIMITER
 
 
+def configure_failed_login_tracker(
+    *,
+    max_attempts: int,
+    window_seconds: int,
+    lockout_seconds: int,
+) -> InMemoryFailedLoginTracker:
+    """Configure the process-wide in-memory failed-login tracker (dev/test)."""
+    global _DEFAULT_FAILED_LOGIN_TRACKER
+    _DEFAULT_FAILED_LOGIN_TRACKER = InMemoryFailedLoginTracker(
+        max_attempts=max_attempts,
+        window_seconds=window_seconds,
+        lockout_seconds=lockout_seconds,
+    )
+    return _DEFAULT_FAILED_LOGIN_TRACKER
+
+
 def get_token_revocation_store() -> TokenRevocationStore:
     """Return the process-wide default in-memory token revocation store (dev/test)."""
     return _DEFAULT_TOKEN_REVOCATION_STORE
@@ -709,3 +876,8 @@ def get_token_revocation_store() -> TokenRevocationStore:
 def get_login_rate_limiter() -> LoginRateLimiter:
     """Return the process-wide default login rate limiter (process-local)."""
     return _DEFAULT_LOGIN_RATE_LIMITER
+
+
+def get_failed_login_tracker() -> FailedLoginTracker:
+    """Return the process-wide default in-memory failed-login tracker (dev/test)."""
+    return _DEFAULT_FAILED_LOGIN_TRACKER

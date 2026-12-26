@@ -16,6 +16,8 @@ from app.api.dependencies import (
     PaymentRecorderDep,
     ServiceIntakeDep,
     TechnicianUserDep,
+    get_audit_log_repository,
+    get_failed_login_tracker_dep,
     get_login_rate_limiter_dep,
     get_role_repository,
     get_staff_user_repository,
@@ -32,9 +34,14 @@ from app.core.rbac import (
     permissions_for_roles,
     seed_standard_roles,
 )
-from app.core.security import InMemoryLoginRateLimiter, InMemoryTokenRevocationStore
+from app.core.security import (
+    InMemoryFailedLoginTracker,
+    InMemoryLoginRateLimiter,
+    InMemoryTokenRevocationStore,
+)
 from app.main import create_application
 from app.repositories.staff_users import (
+    InMemoryAuditLogRepository,
     InMemoryRoleRepository,
     InMemoryStaffUserRepository,
     StaffUserRecord,
@@ -53,10 +60,16 @@ def _build_rbac_test_app(
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
     app.dependency_overrides[get_role_repository] = lambda: role_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: InMemoryLoginRateLimiter(
         max_attempts=50,
         window_seconds=60,
+    )
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker(
+        max_attempts=50,
+        window_seconds=900,
+        lockout_seconds=300,
     )
 
     executed_actions: list[str] = []

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import (
     get_audit_log_repository,
+    get_failed_login_tracker_dep,
     get_login_rate_limiter_dep,
     get_role_repository,
     get_staff_user_repository,
@@ -15,6 +16,7 @@ from app.api.dependencies import (
 from app.core.config import Settings, get_settings
 from app.core.rbac import StaffRole
 from app.core.security import (
+    InMemoryFailedLoginTracker,
     InMemoryLoginRateLimiter,
     InMemoryTokenRevocationStore,
     hash_password,
@@ -78,6 +80,12 @@ def login_rate_limiter() -> InMemoryLoginRateLimiter:
 
 
 @pytest.fixture()
+def failed_login_tracker() -> InMemoryFailedLoginTracker:
+    """Isolated account-level failed-login tracker per test."""
+    return InMemoryFailedLoginTracker(max_attempts=10, window_seconds=900, lockout_seconds=300)
+
+
+@pytest.fixture()
 def seeded_staff_users(
     staff_user_repo: InMemoryStaffUserRepository,
 ) -> dict[str, StaffUserRecord]:
@@ -131,6 +139,7 @@ def client(
     audit_log_repo: InMemoryAuditLogRepository,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
+    failed_login_tracker: InMemoryFailedLoginTracker,
 ) -> Iterator[TestClient]:
     """Return a TestClient bound to a freshly configured FastAPI app."""
     app = create_application(settings=test_settings)
@@ -140,6 +149,7 @@ def client(
     app.dependency_overrides[get_audit_log_repository] = lambda: audit_log_repo
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
     try:
         with TestClient(app) as test_client:
             yield test_client

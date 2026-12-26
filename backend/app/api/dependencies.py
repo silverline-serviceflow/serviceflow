@@ -22,9 +22,12 @@ from app.core.reporting import (
 )
 from app.core.security import (
     AccessTokenClaims,
+    FailedLoginTracker,
     LoginRateLimiter,
     TokenRevocationStore,
+    UnconfiguredFailedLoginTracker,
     UnconfiguredTokenRevocationStore,
+    get_failed_login_tracker,
     get_login_rate_limiter,
     get_token_revocation_store,
 )
@@ -80,16 +83,26 @@ def get_login_rate_limiter_dep() -> LoginRateLimiter:
     return get_login_rate_limiter()
 
 
+def get_failed_login_tracker_dep(settings: SettingsDep) -> FailedLoginTracker:
+    """Return the configured account-level failed-login tracker (fails closed until DB approved)."""
+    if settings.failed_login_backend == "memory":
+        return get_failed_login_tracker()
+    return UnconfiguredFailedLoginTracker(settings.failed_login_backend)
+
+
 StaffUserRepoDep = Annotated[StaffUserRepository, Depends(get_staff_user_repository)]
 RoleRepoDep = Annotated[RoleRepository, Depends(get_role_repository)]
 AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
+FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
 
 
 def get_auth_service(
     user_repo: StaffUserRepoDep,
     revocation_store: TokenRevocationStoreDep,
+    failed_login_tracker: FailedLoginTrackerDep,
+    audit_repo: AuditLogRepoDep,
     settings: SettingsDep,
 ) -> AuthService:
     """Construct the request-scoped AuthService."""
@@ -97,6 +110,8 @@ def get_auth_service(
         user_repo=user_repo,
         revocation_store=revocation_store,
         settings=settings,
+        failed_login_tracker=failed_login_tracker,
+        audit_repo=audit_repo,
     )
 
 
@@ -107,12 +122,14 @@ def get_staff_user_admin_service(
     user_repo: StaffUserRepoDep,
     role_repo: RoleRepoDep,
     revocation_store: TokenRevocationStoreDep,
+    audit_repo: AuditLogRepoDep,
 ) -> StaffUserAdminService:
     """Construct the request-scoped StaffUserAdminService."""
     return StaffUserAdminService(
         user_repo=user_repo,
         role_repo=role_repo,
         revocation_store=revocation_store,
+        audit_repo=audit_repo,
     )
 
 

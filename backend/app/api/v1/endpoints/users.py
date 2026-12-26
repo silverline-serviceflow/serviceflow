@@ -2,9 +2,9 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
-from app.api.dependencies import StaffUserAdminServiceDep, UserAdminDep
+from app.api.dependencies import SettingsDep, StaffUserAdminServiceDep, UserAdminDep
 from app.api.query_params import (
     PaginationDep,
     SearchQueryDep,
@@ -12,6 +12,7 @@ from app.api.query_params import (
     create_sort_dependency,
 )
 from app.core.rbac import StaffRole
+from app.core.security import resolve_client_ip
 from app.schemas.auth import StaffUserSummary
 from app.schemas.common import PaginatedResponse, SortOrder
 from app.schemas.users import (
@@ -52,10 +53,17 @@ def list_standard_roles(
 )
 def create_staff_user(
     payload: CreateStaffUserRequest,
+    request: Request,
+    settings: SettingsDep,
     admin: UserAdminDep,
     service: StaffUserAdminServiceDep,
 ) -> StaffUserSummary:
     """Create a new internal staff account with validated approved roles (MANAGER only)."""
+    client_ip = resolve_client_ip(
+        peer_host=request.client.host if request.client is not None else None,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        trusted_proxy_cidrs=settings.trusted_proxy_ips,
+    )
     created = service.create_staff_user(
         actor=admin,
         full_name=payload.full_name,
@@ -65,6 +73,7 @@ def create_staff_user(
         phone=payload.phone,
         roles=payload.roles,
         is_active=payload.is_active,
+        client_ip=client_ip,
     )
     return StaffUserSummary.from_record(created)
 
@@ -127,14 +136,22 @@ def get_staff_user(
 def update_staff_account_status(
     user_id: UUID,
     payload: UpdateStaffStatusRequest,
+    request: Request,
+    settings: SettingsDep,
     admin: UserAdminDep,
     service: StaffUserAdminServiceDep,
 ) -> StaffUserSummary:
     """Enable or disable a staff account (deactivation immediately revokes active tokens)."""
+    client_ip = resolve_client_ip(
+        peer_host=request.client.host if request.client is not None else None,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        trusted_proxy_cidrs=settings.trusted_proxy_ips,
+    )
     updated = service.update_account_status(
         actor=admin,
         target_user_id=user_id,
         is_active=payload.is_active,
+        client_ip=client_ip,
     )
     return StaffUserSummary.from_record(updated)
 
@@ -148,13 +165,21 @@ def update_staff_account_status(
 def update_staff_user_roles(
     user_id: UUID,
     payload: UpdateStaffRolesRequest,
+    request: Request,
+    settings: SettingsDep,
     admin: UserAdminDep,
     service: StaffUserAdminServiceDep,
 ) -> StaffUserSummary:
     """Replace the assigned roles of a staff account using the three approved roles only."""
+    client_ip = resolve_client_ip(
+        peer_host=request.client.host if request.client is not None else None,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        trusted_proxy_cidrs=settings.trusted_proxy_ips,
+    )
     updated = service.update_user_roles(
         actor=admin,
         target_user_id=user_id,
         roles=payload.roles,
+        client_ip=client_ip,
     )
     return StaffUserSummary.from_record(updated)

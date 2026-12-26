@@ -10,6 +10,7 @@ from app.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
 from app.core.rbac import StaffRole
 from app.core.security import TokenRevocationStore, hash_password
 from app.repositories.staff_users import (
+    AuditLogRepository,
     RoleRecord,
     RoleRepository,
     SortDirection,
@@ -29,10 +30,13 @@ class StaffUserAdminService:
         user_repo: StaffUserRepository,
         role_repo: RoleRepository,
         revocation_store: TokenRevocationStore,
+        *,
+        audit_repo: AuditLogRepository | None = None,
     ) -> None:
         self._user_repo = user_repo
         self._role_repo = role_repo
         self._revocation_store = revocation_store
+        self._audit_repo = audit_repo
 
     def _validate_configured_roles(self, roles: Sequence[StaffRole]) -> tuple[StaffRole, ...]:
         deduped = tuple(dict.fromkeys(roles))
@@ -64,6 +68,7 @@ class StaffUserAdminService:
         phone: str | None,
         roles: Sequence[StaffRole],
         is_active: bool = True,
+        client_ip: str | None = None,
     ) -> StaffUserRecord:
         """Create a new internal staff account with Argon2id password hash and valid roles."""
         validated_roles = self._validate_configured_roles(roles)
@@ -89,6 +94,20 @@ class StaffUserAdminService:
             roles=validated_roles,
             is_active=is_active,
         )
+        if self._audit_repo is not None:
+            self._audit_repo.record(
+                actor_user_id=actor.user_id,
+                action_type="USER_CREATED",
+                entity_type="app_user",
+                entity_id=created.user_id,
+                new_values={
+                    "username": created.username,
+                    "email": created.email,
+                    "roles": [r.value for r in created.roles],
+                    "is_active": created.is_active,
+                },
+                ip_address=client_ip,
+            )
         logger.info(
             "Staff user created: target_user_id=%s actor_user_id=%s roles=%s",
             created.user_id,
@@ -132,6 +151,7 @@ class StaffUserAdminService:
         actor: StaffUserRecord,
         target_user_id: UUID,
         is_active: bool,
+        client_ip: str | None = None,
     ) -> StaffUserRecord:
         """Activate or deactivate a staff account, revoking active tokens on deactivation."""
         if not is_active and actor.user_id == target_user_id:
@@ -140,12 +160,27 @@ class StaffUserAdminService:
                 code="SELF_DEACTIVATION_FORBIDDEN",
             )
 
+        previous = self._user_repo.get_by_id(target_user_id)
+        if previous is None:
+            raise NotFoundError("Staff user not found.", code="USER_NOT_FOUND")
+
         updated = self._user_repo.set_active_status(target_user_id, is_active)
         if updated is None:
             raise NotFoundError("Staff user not found.", code="USER_NOT_FOUND")
 
         if not is_active:
             self._revocation_store.revoke_user_tokens(target_user_id, revoked_at=datetime.now(UTC))
+
+        if self._audit_repo is not None:
+            self._audit_repo.record(
+                actor_user_id=actor.user_id,
+                action_type="USER_STATUS_UPDATED",
+                entity_type="app_user",
+                entity_id=target_user_id,
+                old_values={"is_active": previous.is_active},
+                new_values={"is_active": updated.is_active},
+                ip_address=client_ip,
+            )
 
         logger.info(
             "Staff account status updated: target_user_id=%s is_active=%s actor_user_id=%s",
@@ -161,6 +196,7 @@ class StaffUserAdminService:
         actor: StaffUserRecord,
         target_user_id: UUID,
         roles: Sequence[StaffRole],
+        client_ip: str | None = None,
     ) -> StaffUserRecord:
         """Assign validated approved roles to a staff account."""
         validated_roles = self._validate_configured_roles(roles)
@@ -171,9 +207,24 @@ class StaffUserAdminService:
                 code="SELF_ROLE_LOCKOUT_FORBIDDEN",
             )
 
+        previous = self._user_repo.get_by_id(target_user_id)
+        if previous is None:
+            raise NotFoundError("Staff user not found.", code="USER_NOT_FOUND")
+
         updated = self._user_repo.set_roles(target_user_id, validated_roles)
         if updated is None:
             raise NotFoundError("Staff user not found.", code="USER_NOT_FOUND")
+
+        if self._audit_repo is not None:
+            self._audit_repo.record(
+                actor_user_id=actor.user_id,
+                action_type="USER_ROLES_UPDATED",
+                entity_type="app_user",
+                entity_id=target_user_id,
+                old_values={"roles": [r.value for r in previous.roles]},
+                new_values={"roles": [r.value for r in updated.roles]},
+                ip_address=client_ip,
+            )
 
         logger.info(
             "Staff roles updated: target_user_id=%s roles=%s actor_user_id=%s",
