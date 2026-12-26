@@ -51,16 +51,41 @@ Backend runs at `http://localhost:8000` (OpenAPI docs at `http://localhost:8000/
 | `DB_POOL_RECYCLE` | `1800` | Seconds before recycling idle pooled connections (`60`–`86400`) |
 | `DB_CONNECT_TIMEOUT` | `5` | Psycopg 3 TCP connection timeout in seconds (`1`–`60`) |
 | `CORS_ORIGINS` | `["http://localhost:3000"]` | Allowed browser origins (`http`/`https` `scheme://host[:port]` only; rejects wildcards, credentials, invalid ports, paths, queries, and fragments) |
+| `JWT_SECRET_KEY` | `<strong-random-secret>` | HMAC signing secret for staff JWT access tokens (min 32B for `HS256`, 48B for `HS384`, 64B for `HS512`; hidden in `repr` and excluded from `model_dump`/`model_dump_json`; strong non-placeholder required in `staging` and `production`) |
+| `JWT_ALGORITHM` | `HS256` | Allowed JWT signing algorithm (`HS256`, `HS384`, or `HS512`) |
+| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Staff access token lifetime in minutes (`5`–`1440`) |
+| `JWT_ISSUER` | `silverline-serviceflow-api` | Expected JWT `iss` claim |
+| `JWT_AUDIENCE` | `silverline-serviceflow-staff` | Expected JWT `aud` claim |
+| `TOKEN_REVOCATION_BACKEND` | `memory` | Token revocation backend (`memory`, `redis`, or `database`). `memory` is allowed only in `development`/`test`; `staging` and `production` require a durable backend (`redis` or `database`) |
+| `TOKEN_REVOCATION_REDIS_URL` | `rediss://:secret@redis.internal:6379/0` | Required when `TOKEN_REVOCATION_BACKEND=redis` (excluded from `repr`/`model_dump`) |
+| `TOKEN_REVOCATION_MAX_ENTRIES` | `10000` | Upper bound for in-memory revocation entries (`100`–`1000000`) |
+| `AUTH_ARGON2_MAX_CONCURRENCY` | `4` | Max concurrent Argon2id hash/verify operations per process (`1`–`32`) |
+| `AUTH_ARGON2_ACQUIRE_TIMEOUT_SECONDS` | `2.0` | Seconds to wait for an Argon2id slot before returning HTTP `503 AUTH_BUSY` |
+| `AUTH_LOGIN_RATE_LIMIT_ENABLED` | `true` | Enables built-in process-local sliding-window login rate limiting |
+| `AUTH_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | `10` | Max login attempts per `(client_ip, canonical_account)` pair within the sliding window (`1`–`1000`) |
+| `AUTH_LOGIN_RATE_LIMIT_IP_MAX_ATTEMPTS` | `20` | Max login attempts per `client_ip` across all accounts within the sliding window (`1`–`2000`) |
+| `AUTH_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `60` | Login rate-limit sliding window in seconds (`10`–`3600`) |
+| `TRUSTED_PROXY_IPS` | `[]` | Explicit list of trusted reverse-proxy IPs/CIDRs permitted to supply `X-Forwarded-For` (arbitrary forwarded headers are ignored when unset) |
 
-### Production Configuration Guardrails
+### Staging & Production Configuration Guardrails
 
-When `APP_ENV=production`, startup validation fails fast unless:
+When `APP_ENV` is `staging` or `production`, startup validation fails fast unless:
+
+- `JWT_SECRET_KEY` is a high-entropy, non-placeholder secret meeting the RFC 7518 §3.2 minimum byte length for `JWT_ALGORITHM` (`32` bytes for `HS256`, `48` for `HS384`, `64` for `HS512`)
+- `TOKEN_REVOCATION_BACKEND` is a durable backend (`redis` or `database`), **not** `memory`
+- `DATABASE_URL` includes a non-placeholder password (at least 8 characters, not a weak/placeholder value such as `change_me`, `password`, or `secret`)
+- All `CORS_ORIGINS` entries use `https://` and do not target `localhost` / `127.0.0.1` / `::1`
+
+When `APP_ENV=production`, startup validation additionally requires:
 
 - `DEBUG=false`
 - `ENABLE_DOCS` is not `true` (OpenAPI `/docs`, `/redoc`, and `/openapi.json` are disabled)
 - `DB_ECHO=false`
-- `DATABASE_URL` includes a non-placeholder password (not empty or `change_me`)
-- All `CORS_ORIGINS` entries use `https://` and do not target `localhost` / `127.0.0.1` / `::1`
+
+### External Infrastructure Requirements for Multi-Worker Deployments
+
+- **Durable Token Revocation (`H-1` / `N-1`):** `InMemoryTokenRevocationStore` is strictly for single-process local development and automated tests; it never resets user generation counters and fails closed on capacity exhaustion, but state does not survive restarts or span workers. Staging and production require provisioning either a shared **Redis** instance (with `rediss://` TLS and non-expiring user generation keys) or an approved PostgreSQL revocation/generation column coordinated with `M1`; until provisioned, non-memory backends fail closed with HTTP `503`.
+- **Distributed Login Rate Limiting (`H-2` / `N-3`):** The built-in `InMemoryLoginRateLimiter` is **process-local** and does not share counters across multiple Uvicorn/Gunicorn workers or nodes. Multi-worker staging and production deployments must enforce distributed rate limiting at the reverse proxy/ingress (e.g., Nginx, Cloudflare, API gateway) or via a shared Redis backend, and explicitly set `TRUSTED_PROXY_IPS` so forwarded client IPs are resolved safely without trusting arbitrary `X-Forwarded-For` headers.
 
 Do not commit `.env`.
 
