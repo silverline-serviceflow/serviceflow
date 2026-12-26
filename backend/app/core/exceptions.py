@@ -10,12 +10,23 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.utils import is_body_allowed_for_status_code
+from sqlalchemy.exc import (
+    DisconnectionError,
+    InterfaceError,
+    OperationalError,
+)
+from sqlalchemy.exc import (
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.logging import DEFAULT_REQUEST_ID
 from app.core.middleware import REQUEST_ID_HEADER
 
 logger = logging.getLogger(__name__)
+
+_DB_CONNECTION_SQLSTATE_PREFIXES = ("08", "57P")
+_DB_CONNECTION_SQLSTATES = {"53300"}
 
 
 class AppError(Exception):
@@ -127,6 +138,56 @@ def _default_http_detail(status_code: int) -> str:
         return "Request failed."
 
 
+def is_database_connection_error(exc: OperationalError) -> bool:
+    """Return True when an OperationalError indicates database connectivity failure."""
+    if getattr(exc, "connection_invalidated", False):
+        return True
+
+    orig = getattr(exc, "orig", None)
+    if orig is not None and type(orig).__name__ == "PipelineAborted":
+        return False
+
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if sqlstate is None:
+        return True
+
+    if isinstance(sqlstate, str):
+        return (
+            sqlstate.startswith(_DB_CONNECTION_SQLSTATE_PREFIXES)
+            or sqlstate in _DB_CONNECTION_SQLSTATES
+        )
+    return False
+
+
+def _build_database_unavailable_response(
+    request: Request,
+    exc: Exception,
+) -> JSONResponse:
+    orig = getattr(exc, "orig", None)
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    sqlstate_suffix = f", sqlstate={sqlstate}" if isinstance(sqlstate, str) and sqlstate else ""
+    logger.error(
+        "Database connectivity error (%s%s) while processing %s %s",
+        type(exc).__name__,
+        sqlstate_suffix,
+        request.method,
+        request.url.path,
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": status.HTTP_503_SERVICE_UNAVAILABLE,
+            "error_code": "DATABASE_UNAVAILABLE",
+        },
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "detail": "Database service is temporarily unavailable.",
+            "code": "DATABASE_UNAVAILABLE",
+        },
+    )
+
+
 def sanitize_validation_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
     """Return JSON-safe validation errors without raw inputs, exception ctx, or doc URLs."""
     sanitized: list[dict[str, Any]] = []
@@ -220,6 +281,26 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "errors": sanitized_errors,
             },
         )
+
+    @app.exception_handler(OperationalError)
+    async def handle_operational_error(
+        request: Request,
+        exc: OperationalError,
+    ) -> JSONResponse:
+        if is_database_connection_error(exc):
+            return _build_database_unavailable_response(request, exc)
+        # Re-raise non-connection OperationalError so ServerErrorMiddleware handles it once.
+        raise exc
+
+    async def handle_database_unavailable_error(
+        request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        return _build_database_unavailable_response(request, exc)
+
+    app.add_exception_handler(InterfaceError, handle_database_unavailable_error)
+    app.add_exception_handler(DisconnectionError, handle_database_unavailable_error)
+    app.add_exception_handler(SQLAlchemyTimeoutError, handle_database_unavailable_error)
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, _exc: Exception) -> JSONResponse:

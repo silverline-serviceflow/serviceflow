@@ -97,10 +97,16 @@ class Settings(BaseSettings):
     enable_docs: bool | None = Field(default=None)
 
     database_url: str = Field(
-        default="postgresql+psycopg://silverline_app:change_me@localhost:5432/silverline",
+        default="postgresql+psycopg://serviceflow_app:change_me@localhost:5432/silverline_serviceflow",
         min_length=1,
         repr=False,
     )
+    db_echo: bool = Field(default=False)
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=10, ge=0, le=100)
+    db_pool_timeout: int = Field(default=30, ge=1, le=120)
+    db_pool_recycle: int = Field(default=1800, ge=60, le=86400)
+    db_connect_timeout: int = Field(default=5, ge=1, le=60)
 
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
 
@@ -232,6 +238,9 @@ class Settings(BaseSettings):
 
         if self.enable_docs is True:
             raise ValueError("ENABLE_DOCS cannot be true when APP_ENV is 'production'.")
+
+        if self.db_echo:
+            raise ValueError("DB_ECHO must be false when APP_ENV is 'production'.")
 
         parsed_db = urlsplit(self.database_url)
         db_password = unquote(parsed_db.password) if parsed_db.password is not None else ""

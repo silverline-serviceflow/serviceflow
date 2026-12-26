@@ -1,9 +1,21 @@
 """Tests for centralized exception handlers, header preservation, and 422 sanitization."""
 
+import logging
+
+import psycopg
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, field_validator
+from sqlalchemy.exc import (
+    DisconnectionError,
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+)
+from sqlalchemy.exc import (
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 
 from app.core.config import Settings
 from app.core.exceptions import (
@@ -91,6 +103,44 @@ def _build_error_test_app(test_settings: Settings) -> FastAPI:
     @app.get("/test/unhandled")
     def trigger_unhandled() -> None:
         raise RuntimeError("sensitive_db_password_leak")
+
+    @app.get("/test/db-conn-refused")
+    def trigger_db_conn_refused() -> None:
+        raise OperationalError(
+            "SELECT * FROM secret_table",
+            {"password": "super_secret_password"},
+            Exception("connection to server at localhost:5432 failed: Connection refused"),
+        )
+
+    @app.get("/test/db-sqlstate/{sqlstate}")
+    def trigger_db_sqlstate(sqlstate: str) -> None:
+        orig = Exception(f"pg error {sqlstate} password=super_secret_password")
+        orig.sqlstate = sqlstate  # type: ignore[attr-defined]
+        raise OperationalError("SELECT 1", {}, orig)
+
+    @app.get("/test/db-interface-error")
+    def trigger_db_interface_error() -> None:
+        raise InterfaceError("SELECT 1", {}, Exception("connection already closed"))
+
+    @app.get("/test/db-disconnection")
+    def trigger_db_disconnection() -> None:
+        raise DisconnectionError("server closed the connection unexpectedly")
+
+    @app.get("/test/db-pool-timeout")
+    def trigger_db_pool_timeout() -> None:
+        raise SQLAlchemyTimeoutError("QueuePool limit of size 5 overflow 10 reached")
+
+    @app.get("/test/db-integrity-error")
+    def trigger_db_integrity_error() -> None:
+        raise IntegrityError(
+            "INSERT INTO app_user",
+            {},
+            Exception("duplicate key value violates unique constraint"),
+        )
+
+    @app.get("/test/db-pipeline-aborted")
+    def trigger_db_pipeline_aborted() -> None:
+        raise OperationalError("SELECT 1", {}, psycopg.errors.PipelineAborted("pipeline aborted"))
 
     return app
 
@@ -235,3 +285,74 @@ def test_unhandled_exception_fails_closed_with_request_id(test_settings: Setting
     }
     assert "sensitive_db_password_leak" not in response.text
     assert response.headers.get("x-request-id") == "req-500-trace"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/test/db-conn-refused",
+        "/test/db-sqlstate/08006",
+        "/test/db-sqlstate/57P03",
+        "/test/db-sqlstate/53300",
+        "/test/db-interface-error",
+        "/test/db-disconnection",
+        "/test/db-pool-timeout",
+    ],
+)
+def test_database_connection_failures_return_503_without_leaking_internals(
+    test_settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+) -> None:
+    app = _build_error_test_app(test_settings)
+    caplog.set_level(logging.ERROR, logger="app.core.exceptions")
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(path, headers={"X-Request-ID": "req-db-503"})
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Database service is temporarily unavailable.",
+        "code": "DATABASE_UNAVAILABLE",
+    }
+    assert response.headers.get("x-request-id") == "req-db-503"
+    assert "super_secret_password" not in response.text
+    assert "secret_table" not in response.text
+    assert "QueuePool" not in response.text
+    assert all("super_secret_password" not in r.getMessage() for r in caplog.records)
+    assert all("secret_table" not in r.getMessage() for r in caplog.records)
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/test/db-sqlstate/40P01",
+        "/test/db-sqlstate/57014",
+        "/test/db-sqlstate/55P03",
+        "/test/db-pipeline-aborted",
+        "/test/db-integrity-error",
+    ],
+)
+def test_non_connection_sqlalchemy_errors_do_not_map_to_503(
+    test_settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+) -> None:
+    app = _build_error_test_app(test_settings)
+    caplog.set_level(logging.INFO)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(path, headers={"X-Request-ID": "req-db-500"})
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "detail": "An unexpected internal error occurred.",
+        "code": "INTERNAL_SERVER_ERROR",
+    }
+    assert response.headers.get("x-request-id") == "req-db-500"
+    assert "super_secret_password" not in response.text
+    assert "app_user" not in response.text
+
+    middleware_logs = [r for r in caplog.records if r.name == "app.core.middleware"]
+    exception_logs = [r for r in caplog.records if r.name == "app.core.exceptions"]
+    assert middleware_logs == []
+    assert len(exception_logs) == 1

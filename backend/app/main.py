@@ -12,12 +12,16 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import REQUEST_ID_HEADER, RequestIDMiddleware
+from app.db.session import dispose_engine
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Application startup/shutdown lifecycle hook."""
-    yield
+    try:
+        yield
+    finally:
+        dispose_engine()
 
 
 def create_application(settings: Settings | None = None) -> FastAPI:

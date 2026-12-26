@@ -33,6 +33,9 @@ include = ["app*"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+    "integration: marks tests requiring a live local PostgreSQL 17 instance",
+]
 
 [tool.ruff]
 line-length = 100

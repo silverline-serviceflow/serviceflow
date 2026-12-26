@@ -19,6 +19,20 @@ def _make_settings(**overrides: object) -> Settings:
     return Settings(**defaults)
 
 
+def test_default_database_url_matches_schema_baseline() -> None:
+    settings = Settings(_env_file=None)
+    assert (
+        settings.database_url
+        == "postgresql+psycopg://serviceflow_app:change_me@localhost:5432/silverline_serviceflow"
+    )
+    assert settings.db_echo is False
+    assert settings.db_pool_size == 5
+    assert settings.db_max_overflow == 10
+    assert settings.db_pool_timeout == 30
+    assert settings.db_pool_recycle == 1800
+    assert settings.db_connect_timeout == 5
+
+
 def test_default_settings_hide_database_url_in_repr() -> None:
     settings = _make_settings(
         database_url="postgresql+psycopg://silverline:super_secret_pw@localhost:5432/silverline"
@@ -181,6 +195,40 @@ def test_production_rejects_debug_true() -> None:
         _make_settings(
             app_env="production",
             debug=True,
+            database_url="postgresql+psycopg://prod:realpass@db.internal:5432/prod",
+            cors_origins=["https://app.silverline.lk"],
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "invalid_value"),
+    [
+        ("db_pool_size", 0),
+        ("db_pool_size", 51),
+        ("db_max_overflow", -1),
+        ("db_max_overflow", 101),
+        ("db_pool_timeout", 0),
+        ("db_pool_timeout", 121),
+        ("db_pool_recycle", 59),
+        ("db_pool_recycle", 86401),
+        ("db_connect_timeout", 0),
+        ("db_connect_timeout", 61),
+    ],
+)
+def test_invalid_database_pool_settings_are_rejected(
+    field_name: str,
+    invalid_value: int,
+) -> None:
+    with pytest.raises(ValidationError):
+        _make_settings(**{field_name: invalid_value})
+
+
+def test_production_rejects_db_echo_true() -> None:
+    with pytest.raises(ValidationError, match="DB_ECHO"):
+        _make_settings(
+            app_env="production",
+            debug=False,
+            db_echo=True,
             database_url="postgresql+psycopg://prod:realpass@db.internal:5432/prod",
             cors_origins=["https://app.silverline.lk"],
         )
