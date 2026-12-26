@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from app.core.exceptions import ConflictError, ServiceUnavailableError
 from app.core.rbac import STANDARD_ROLE_DEFINITIONS, StaffRole
@@ -31,7 +31,22 @@ class RoleRecord:
 
     role_id: uuid.UUID
     role_name: StaffRole
-    description: str
+    description: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class AuditLogRecord:
+    """Domain record mirroring the append-only `audit_log` table contract."""
+
+    audit_log_id: uuid.UUID
+    actor_user_id: uuid.UUID | None
+    action_type: str
+    entity_type: str
+    entity_id: uuid.UUID | None
+    old_values: dict[str, Any] | None
+    new_values: dict[str, Any] | None
+    ip_address: str | None
+    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +76,33 @@ class RoleRepository(Protocol):
 
     def ensure_role(self, role_name: StaffRole, description: str) -> RoleRecord:
         """Idempotently create or fetch a standard role."""
+
+
+class AuditLogRepository(Protocol):
+    """Append-only persistence contract for security and administrative audit logs."""
+
+    def record(
+        self,
+        *,
+        actor_user_id: uuid.UUID | None,
+        action_type: str,
+        entity_type: str,
+        entity_id: uuid.UUID | None = None,
+        old_values: dict[str, Any] | None = None,
+        new_values: dict[str, Any] | None = None,
+        ip_address: str | None = None,
+    ) -> AuditLogRecord:
+        """Persist a single append-only audit log entry without secrets."""
+
+    def list_entries(
+        self,
+        *,
+        actor_user_id: uuid.UUID | None = None,
+        entity_type: str | None = None,
+        entity_id: uuid.UUID | None = None,
+        limit: int = 50,
+    ) -> list[AuditLogRecord]:
+        """Retrieve recent audit log entries ordered newest first."""
 
 
 class StaffUserRepository(Protocol):
@@ -120,6 +162,94 @@ class StaffUserRepository(Protocol):
         search: str | None = None,
     ) -> tuple[list[StaffUserRecord], int]:
         """Return a paginated, sorted, filtered slice of staff users and total count."""
+
+
+class UnconfiguredAuditLogRepository:
+    """Fail-closed placeholder if an audit repository is not configured."""
+
+    def _fail(self) -> None:
+        logger.error("Audit log repository is not configured.")
+        raise ServiceUnavailableError(
+            message=_SAFE_UNCONFIGURED_CLIENT_MESSAGE,
+            code="AUTH_SERVICE_UNAVAILABLE",
+        )
+
+    def record(
+        self,
+        *,
+        actor_user_id: uuid.UUID | None,
+        action_type: str,
+        entity_type: str,
+        entity_id: uuid.UUID | None = None,
+        old_values: dict[str, Any] | None = None,
+        new_values: dict[str, Any] | None = None,
+        ip_address: str | None = None,
+    ) -> AuditLogRecord:
+        self._fail()
+        raise AssertionError("unreachable")
+
+    def list_entries(
+        self,
+        *,
+        actor_user_id: uuid.UUID | None = None,
+        entity_type: str | None = None,
+        entity_id: uuid.UUID | None = None,
+        limit: int = 50,
+    ) -> list[AuditLogRecord]:
+        self._fail()
+        return []
+
+
+class InMemoryAuditLogRepository:
+    """Thread-safe append-only in-memory AuditLogRepository for isolated unit/API tests."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: list[AuditLogRecord] = []
+
+    def record(
+        self,
+        *,
+        actor_user_id: uuid.UUID | None,
+        action_type: str,
+        entity_type: str,
+        entity_id: uuid.UUID | None = None,
+        old_values: dict[str, Any] | None = None,
+        new_values: dict[str, Any] | None = None,
+        ip_address: str | None = None,
+    ) -> AuditLogRecord:
+        entry = AuditLogRecord(
+            audit_log_id=uuid.uuid4(),
+            actor_user_id=actor_user_id,
+            action_type=action_type,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            old_values=dict(old_values) if old_values is not None else None,
+            new_values=dict(new_values) if new_values is not None else None,
+            ip_address=ip_address,
+            created_at=datetime.now(UTC),
+        )
+        with self._lock:
+            self._entries.append(entry)
+        return entry
+
+    def list_entries(
+        self,
+        *,
+        actor_user_id: uuid.UUID | None = None,
+        entity_type: str | None = None,
+        entity_id: uuid.UUID | None = None,
+        limit: int = 50,
+    ) -> list[AuditLogRecord]:
+        with self._lock:
+            results = list(reversed(self._entries))
+        if actor_user_id is not None:
+            results = [e for e in results if e.actor_user_id == actor_user_id]
+        if entity_type is not None:
+            results = [e for e in results if e.entity_type == entity_type]
+        if entity_id is not None:
+            results = [e for e in results if e.entity_id == entity_id]
+        return results[:limit]
 
 
 class UnconfiguredRoleRepository:

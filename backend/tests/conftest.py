@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import (
+    get_audit_log_repository,
     get_login_rate_limiter_dep,
     get_role_repository,
     get_staff_user_repository,
@@ -20,6 +21,7 @@ from app.core.security import (
 )
 from app.main import create_application
 from app.repositories.staff_users import (
+    InMemoryAuditLogRepository,
     InMemoryRoleRepository,
     InMemoryStaffUserRepository,
     StaffUserRecord,
@@ -55,6 +57,12 @@ def staff_user_repo() -> InMemoryStaffUserRepository:
 def role_repo() -> InMemoryRoleRepository:
     """Isolated in-memory role repository pre-seeded with the three standard roles."""
     return InMemoryRoleRepository(preseed=True)
+
+
+@pytest.fixture()
+def audit_log_repo() -> InMemoryAuditLogRepository:
+    """Isolated in-memory append-only audit log repository per test."""
+    return InMemoryAuditLogRepository()
 
 
 @pytest.fixture()
@@ -120,6 +128,7 @@ def client(
     test_settings: Settings,
     staff_user_repo: InMemoryStaffUserRepository,
     role_repo: InMemoryRoleRepository,
+    audit_log_repo: InMemoryAuditLogRepository,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
 ) -> Iterator[TestClient]:
@@ -128,6 +137,7 @@ def client(
     app.dependency_overrides[get_settings] = lambda: test_settings
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
     app.dependency_overrides[get_role_repository] = lambda: role_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: audit_log_repo
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     try:

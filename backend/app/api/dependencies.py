@@ -29,12 +29,16 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.sqlalchemy_security import (
+    SqlAlchemyAuditLogRepository,
+    SqlAlchemyRoleRepository,
+    SqlAlchemyStaffUserRepository,
+)
 from app.repositories.staff_users import (
+    AuditLogRepository,
     RoleRepository,
     StaffUserRecord,
     StaffUserRepository,
-    UnconfiguredRoleRepository,
-    UnconfiguredStaffUserRepository,
 )
 from app.services.auth import AuthService
 from app.services.users import StaffUserAdminService
@@ -49,22 +53,19 @@ _bearer_scheme = HTTPBearer(
 )
 
 
-def get_staff_user_repository() -> StaffUserRepository:
-    """Return the active staff user repository.
-
-    Fails closed with HTTP 503 until M1-05 provisions the approved PostgreSQL schema and
-    binds the SQLAlchemy repository. Tests and dev harnesses override this dependency.
-    """
-    return UnconfiguredStaffUserRepository()
+def get_staff_user_repository(db: DbSessionDep) -> StaffUserRepository:
+    """Return the PostgreSQL SQLAlchemy staff user repository bound to the request session."""
+    return SqlAlchemyStaffUserRepository(db)
 
 
-def get_role_repository() -> RoleRepository:
-    """Return the active role catalog repository.
+def get_role_repository(db: DbSessionDep) -> RoleRepository:
+    """Return the PostgreSQL SQLAlchemy role catalog repository bound to the request session."""
+    return SqlAlchemyRoleRepository(db)
 
-    Fails closed with HTTP 503 until M1-05 provisions the approved PostgreSQL role table.
-    Tests and dev harnesses override this dependency.
-    """
-    return UnconfiguredRoleRepository()
+
+def get_audit_log_repository(db: DbSessionDep) -> AuditLogRepository:
+    """Return the PostgreSQL SQLAlchemy append-only audit log repository."""
+    return SqlAlchemyAuditLogRepository(db)
 
 
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
@@ -81,6 +82,7 @@ def get_login_rate_limiter_dep() -> LoginRateLimiter:
 
 StaffUserRepoDep = Annotated[StaffUserRepository, Depends(get_staff_user_repository)]
 RoleRepoDep = Annotated[RoleRepository, Depends(get_role_repository)]
+AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 

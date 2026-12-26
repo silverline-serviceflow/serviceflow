@@ -40,6 +40,7 @@ from app.repositories.staff_users import (
     InMemoryStaffUserRepository,
     StaffUserRecord,
     UnconfiguredRoleRepository,
+    UnconfiguredStaffUserRepository,
 )
 from app.services import auth as auth_service_module
 from app.services.auth import AuthService
@@ -641,6 +642,7 @@ def test_default_unconfigured_repositories_and_durable_revocation_fail_closed_sa
     caplog.set_level(logging.ERROR)
     app = create_application(settings=test_settings)
     app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_staff_user_repository] = lambda: UnconfiguredStaffUserRepository()
     with TestClient(app) as raw_client:
         login_resp = raw_client.post(
             "/api/v1/auth/login",
@@ -656,7 +658,7 @@ def test_default_unconfigured_repositories_and_durable_revocation_fail_closed_sa
     assert TEST_STAFF_PASSWORD not in login_resp.text
     assert any("M1-05" in r.getMessage() for r in caplog.records)
 
-    # M-7: Default UnconfiguredRoleRepository also fails closed safely without leaking internals.
+    # M-7: UnconfiguredRoleRepository fails closed safely without leaking internals.
     role_repo = UnconfiguredRoleRepository()
     with pytest.raises(ServiceUnavailableError) as role_exc:
         role_repo.list_roles()
@@ -747,6 +749,9 @@ def test_auth_endpoints_emit_no_store_cache_headers_on_success_and_all_errors(
     # 503 unconfigured repository on /api/v1/auth/login
     raw_app = create_application(settings=test_settings)
     raw_app.dependency_overrides[get_settings] = lambda: test_settings
+    raw_app.dependency_overrides[get_staff_user_repository] = lambda: (
+        UnconfiguredStaffUserRepository()
+    )
     with TestClient(raw_app) as raw_client:
         resp_503 = raw_client.post(
             "/api/v1/auth/login",
@@ -1164,14 +1169,16 @@ def test_http_fail_closed_for_unconfigured_role_repo_and_durable_revocation_and_
     token_revocation_store: InMemoryTokenRevocationStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. Default get_role_repository() fails closed via HTTP GET /api/v1/users/roles.
+    # 1. UnconfiguredRoleRepository fails closed via HTTP GET /api/v1/users/roles.
     app_default_roles = create_application(settings=test_settings)
     app_default_roles.dependency_overrides[get_settings] = lambda: test_settings
     app_default_roles.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app_default_roles.dependency_overrides[get_role_repository] = lambda: (
+        UnconfiguredRoleRepository()
+    )
     app_default_roles.dependency_overrides[get_token_revocation_store_dep] = lambda: (
         token_revocation_store
     )
-    # Intentionally do NOT override get_role_repository!
     with TestClient(app_default_roles) as c_roles:
         token = c_roles.post(
             "/api/v1/auth/login",
