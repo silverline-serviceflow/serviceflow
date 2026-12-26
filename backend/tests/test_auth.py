@@ -41,6 +41,7 @@ from app.core.security import (
 from app.main import create_application
 from app.repositories.staff_users import (
     InMemoryAuditLogRepository,
+    InMemoryRoleRepository,
     InMemoryStaffUserRepository,
     StaffUserRecord,
     UnconfiguredRoleRepository,
@@ -1343,3 +1344,159 @@ def test_logout_rejects_missing_expired_malformed_and_deactivated_user_tokens(
     )
     assert deact_logout.status_code == 401
     assert deact_logout.json()["code"] == "ACCOUNT_INACTIVE"
+
+
+def test_account_failed_login_tracker_locks_skips_argon2_recovers_and_resets(
+    test_settings: Settings,
+    staff_user_repo: InMemoryStaffUserRepository,
+    role_repo: InMemoryRoleRepository,
+    token_revocation_store: InMemoryTokenRevocationStore,
+    seeded_staff_users: dict[str, StaffUserRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consecutive failed logins trigger account lockout without invoking Argon2 while locked."""
+    fake_now = [1000.0]
+    tracker = InMemoryFailedLoginTracker(
+        max_attempts=3,
+        window_seconds=600,
+        lockout_seconds=120,
+        clock=lambda: fake_now[0],
+    )
+    audit_repo = InMemoryAuditLogRepository()
+
+    app = create_application(settings=test_settings)
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_role_repository] = lambda: role_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: audit_repo
+    app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
+    app.dependency_overrides[get_login_rate_limiter_dep] = lambda: InMemoryLoginRateLimiter(
+        max_attempts=50,
+        max_ip_attempts=100,
+        window_seconds=60,
+    )
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: tracker
+
+    with TestClient(app) as c:
+        for _ in range(3):
+            r = c.post(
+                "/api/v1/auth/login",
+                json={"username": "manager.user", "password": "WrongPassword!999"},
+            )
+            assert r.status_code == 401
+
+        # While locked, verify Argon2 is NOT invoked and HTTP 429 + Retry-After is returned.
+        def fail_if_argon2_called(*args: object, **kwargs: object) -> bool:
+            raise AssertionError("Argon2 must not execute while account is locked")
+
+        monkeypatch.setattr("app.services.auth.verify_password", fail_if_argon2_called)
+        locked = c.post(
+            "/api/v1/auth/login",
+            json={"username": "manager.user", "password": TEST_STAFF_PASSWORD},
+        )
+        assert locked.status_code == 429
+        assert locked.json()["code"] == "ACCOUNT_TEMPORARILY_LOCKED"
+        assert locked.headers.get("retry-after") is not None
+        assert locked.headers.get("cache-control") == "no-store"
+
+        # Advance clock past cooldown, restore verify_password, and verify login succeeds & resets.
+        monkeypatch.undo()
+        fake_now[0] += 121.0
+        ok = c.post(
+            "/api/v1/auth/login",
+            json={"username": "manager.user", "password": TEST_STAFF_PASSWORD},
+        )
+        assert ok.status_code == 200
+
+        # After successful login reset, a single failed attempt must NOT immediately re-lock.
+        one_fail = c.post(
+            "/api/v1/auth/login",
+            json={"username": "manager.user", "password": "WrongPassword!999"},
+        )
+        assert one_fail.status_code == 401
+
+
+def test_unconfigured_database_failed_login_tracker_fails_closed_via_http(
+    test_settings: Settings,
+    staff_user_repo: InMemoryStaffUserRepository,
+    role_repo: InMemoryRoleRepository,
+    token_revocation_store: InMemoryTokenRevocationStore,
+    seeded_staff_users: dict[str, StaffUserRecord],
+) -> None:
+    db_tracker_settings = test_settings.model_copy(update={"failed_login_backend": "database"})
+    app = create_application(settings=db_tracker_settings)
+    app.dependency_overrides[get_settings] = lambda: db_tracker_settings
+    app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_role_repository] = lambda: role_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: InMemoryAuditLogRepository()
+    app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
+    app.dependency_overrides[get_login_rate_limiter_dep] = lambda: InMemoryLoginRateLimiter(
+        max_attempts=50,
+        max_ip_attempts=100,
+    )
+    # Intentionally do NOT override get_failed_login_tracker_dep.
+    with TestClient(app) as c:
+        resp = c.post(
+            "/api/v1/auth/login",
+            json={"username": "manager.user", "password": TEST_STAFF_PASSWORD},
+        )
+    assert resp.status_code == 503
+    assert resp.json()["code"] == "AUTH_SERVICE_UNAVAILABLE"
+    assert "database" not in resp.text.lower()
+    assert "lockout" not in resp.text.lower()
+    assert resp.headers.get("cache-control") == "no-store"
+
+
+def test_auth_audit_logs_capture_trusted_proxy_ip_and_redact_all_secrets(
+    test_settings: Settings,
+    staff_user_repo: InMemoryStaffUserRepository,
+    role_repo: InMemoryRoleRepository,
+    token_revocation_store: InMemoryTokenRevocationStore,
+    seeded_staff_users: dict[str, StaffUserRecord],
+) -> None:
+    proxy_settings = test_settings.model_copy(update={"trusted_proxy_ips": ["127.0.0.1/32"]})
+    audit_repo = InMemoryAuditLogRepository()
+    app = create_application(settings=proxy_settings)
+    app.dependency_overrides[get_settings] = lambda: proxy_settings
+    app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
+    app.dependency_overrides[get_role_repository] = lambda: role_repo
+    app.dependency_overrides[get_audit_log_repository] = lambda: audit_repo
+    app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
+    app.dependency_overrides[get_login_rate_limiter_dep] = lambda: InMemoryLoginRateLimiter(
+        max_attempts=50,
+        max_ip_attempts=100,
+    )
+    app.dependency_overrides[get_failed_login_tracker_dep] = lambda: InMemoryFailedLoginTracker(
+        max_attempts=10
+    )
+
+    bad_pw = "BadAuditSecret#987"
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:
+        c.post(
+            "/api/v1/auth/login",
+            json={"username": "manager.user", "password": bad_pw},
+            headers={"X-Forwarded-For": "198.51.100.25"},
+        )
+        ok = c.post(
+            "/api/v1/auth/login",
+            json={"username": "manager.user", "password": TEST_STAFF_PASSWORD},
+            headers={"X-Forwarded-For": "198.51.100.25"},
+        )
+        assert ok.status_code == 200
+        tok = ok.json()["access_token"]
+        c.post(
+            "/api/v1/auth/logout",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "X-Forwarded-For": "198.51.100.25",
+            },
+        )
+
+    entries = audit_repo.list_entries(limit=20)
+    assert {e.action_type for e in entries} == {"LOGIN_FAILED", "LOGIN_SUCCESS", "LOGOUT"}
+    assert all(e.ip_address == "198.51.100.25" for e in entries)
+    raw = repr(entries)
+    assert bad_pw not in raw
+    assert TEST_STAFF_PASSWORD not in raw
+    assert tok not in raw
+    assert "$argon2id$" not in raw

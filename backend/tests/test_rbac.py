@@ -301,3 +301,49 @@ def test_live_role_change_immediately_revokes_previous_privileges(
         assert denied.status_code == 403
         assert denied.json()["code"] == "INSUFFICIENT_PERMISSIONS"
         assert len(executed_actions) == 1
+
+
+def test_multi_role_staff_member_receives_union_of_assigned_role_permissions(
+    test_settings: Settings,
+    staff_user_repo: InMemoryStaffUserRepository,
+    role_repo: InMemoryRoleRepository,
+    token_revocation_store: InMemoryTokenRevocationStore,
+) -> None:
+    from app.core.security import hash_password
+
+    staff_user_repo.create(
+        full_name="Dual Role Lead",
+        email="dual.lead@silverline.example.com",
+        username="dual.lead",
+        password_hash=hash_password(TEST_STAFF_PASSWORD),
+        phone=None,
+        roles=[StaffRole.MANAGER, StaffRole.TECHNICIAN],
+        is_active=True,
+    )
+    union_perms = permissions_for_roles([StaffRole.MANAGER, StaffRole.TECHNICIAN])
+    assert Permission.USERS_MANAGE in union_perms
+    assert Permission.DIAGNOSIS_RECORD in union_perms
+    assert Permission.PARTS_CONSUMPTION_RECORD in union_perms
+
+    app, executed_actions = _build_rbac_test_app(
+        test_settings,
+        staff_user_repo,
+        role_repo,
+        token_revocation_store,
+    )
+    with TestClient(app) as client:
+        headers = _login_headers(client, "dual.lead")
+        assert client.post("/probe/manager-only", headers=headers).status_code == 200
+        assert client.post("/probe/technician-only", headers=headers).status_code == 200
+        assert client.post("/probe/diagnosis", headers=headers).status_code == 200
+        assert client.post("/probe/parts-approve", headers=headers).status_code == 200
+        # Still denied Front-Desk-only route because FRONT_DESK role is not assigned.
+        desk_resp = client.post("/probe/front-desk-only", headers=headers)
+        assert desk_resp.status_code == 403
+        assert desk_resp.json()["code"] == "INSUFFICIENT_ROLE"
+        assert executed_actions == [
+            "manager-only",
+            "technician-only",
+            "diagnosis",
+            "parts-approve",
+        ]
