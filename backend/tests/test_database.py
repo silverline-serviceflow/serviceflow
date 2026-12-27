@@ -466,3 +466,7 @@ def test_migrated_baseline_and_roles() -> None:
             "uq_app_user_email_ci",
             "uq_app_user_username_ci",
         } <= indexes
+        sequences = set(
+            conn.scalars(text("SELECT sequencename FROM pg_sequences WHERE schemaname='public'"))
+        )
+        assert {"customer_code_seq", "request_number_seq", "job_number_seq"} <= sequences
