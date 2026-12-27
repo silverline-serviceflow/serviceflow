@@ -44,9 +44,14 @@ from app.repositories.staff_users import (
     StaffUserRecord,
     StaffUserRepository,
 )
+from app.repositories.stock import (
+    SqlAlchemyStockBalanceRepository,
+    SqlAlchemyStockLocationRepository,
+)
 from app.services.auth import AuthService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
 from app.services.parts import PartsService
+from app.services.stock import StockBalanceService, StockLocationService
 from app.services.users import StaffUserAdminService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -72,6 +77,28 @@ def get_part_repository(db: DbSessionDep) -> SqlAlchemyPartRepository:
 PartRepoDep = Annotated[
     SqlAlchemyPartRepository,
     Depends(get_part_repository),
+]
+
+
+def get_stock_location_repository(db: DbSessionDep) -> SqlAlchemyStockLocationRepository:
+    """Return the SQLAlchemy stock location repository bound to the request session."""
+    return SqlAlchemyStockLocationRepository(db)
+
+
+StockLocationRepoDep = Annotated[
+    SqlAlchemyStockLocationRepository,
+    Depends(get_stock_location_repository),
+]
+
+
+def get_stock_balance_repository(db: DbSessionDep) -> SqlAlchemyStockBalanceRepository:
+    """Return the SQLAlchemy stock balance repository bound to the request session."""
+    return SqlAlchemyStockBalanceRepository(db)
+
+
+StockBalanceRepoDep = Annotated[
+    SqlAlchemyStockBalanceRepository,
+    Depends(get_stock_balance_repository),
 ]
 
 
@@ -161,6 +188,44 @@ def get_parts_service(part_repo: PartRepoDep) -> PartsService:
 PartsServiceDep = Annotated[
     PartsService,
     Depends(get_parts_service),
+]
+
+
+def get_stock_location_service(
+    location_repo: StockLocationRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> StockLocationService:
+    """Construct the StockLocationService for the current request."""
+    return StockLocationService(
+        location_repo=location_repo,
+        audit_repo=audit_repo,
+    )
+
+
+StockLocationServiceDep = Annotated[
+    StockLocationService,
+    Depends(get_stock_location_service),
+]
+
+
+def get_stock_balance_service(
+    balance_repo: StockBalanceRepoDep,
+    location_repo: StockLocationRepoDep,
+    part_repo: PartRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> StockBalanceService:
+    """Construct the StockBalanceService for the current request."""
+    return StockBalanceService(
+        balance_repo=balance_repo,
+        location_repo=location_repo,
+        part_repo=part_repo,
+        audit_repo=audit_repo,
+    )
+
+
+StockBalanceServiceDep = Annotated[
+    StockBalanceService,
+    Depends(get_stock_balance_service),
 ]
 
 
@@ -275,6 +340,10 @@ PartsConsumptionRecorderDep = Annotated[
 PartsReturnRecorderDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_RETURN_RECORD)),
+]
+StockAdjusterDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.STOCK_ADJUST)),
 ]
 ServiceIntakeDep = Annotated[
     StaffUserRecord,
