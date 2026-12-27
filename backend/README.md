@@ -141,10 +141,10 @@ ruff check .
 ruff format --check .
 ```
 
-The default `pytest` suite isolates database access so unit and repository tests run cleanly offline without requiring PostgreSQL. To run the opt-in live PostgreSQL 17 integration tests against your running Docker database:
+The default `pytest` suite isolates database access so unit and repository tests run cleanly offline without requiring PostgreSQL. To run the opt-in live PostgreSQL 17 tests against your running Docker database (the M4 tests use their own temporary schema):
 
 ```powershell
 $env:RUN_DB_INTEGRATION_TESTS = "1"
-pytest -v -m integration
+pytest -v
 Remove-Item Env:RUN_DB_INTEGRATION_TESTS
 ```
