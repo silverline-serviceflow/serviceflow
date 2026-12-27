@@ -46,6 +46,15 @@
 | `GET` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one customer |
 | `PATCH` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied contact details |
 
+### Customer Devices (`M4-02`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/customers/{customer_id}/devices` | `MANAGER`, `FRONT_DESK` | Record a device; `409 DEVICE_ALREADY_RECORDED` if the serial/IMEI exists |
+| `GET` | `/api/v1/customers/{customer_id}/devices` | `MANAGER`, `FRONT_DESK` | Paginated devices of one customer |
+| `GET` | `/api/v1/devices` | `MANAGER`, `FRONT_DESK` | Paginated devices; filter by `search` or complete `serial_imei` |
+| `GET` | `/api/v1/devices/{device_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one device |
+| `PATCH` | `/api/v1/devices/{device_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied details; the owner cannot change |
+
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
