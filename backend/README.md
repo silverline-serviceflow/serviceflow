@@ -101,6 +101,7 @@ Do not commit `.env`.
 - **Customer records (`M4-01`, `MANAGER` and `FRONT_DESK`):** `POST /api/v1/customers`, `GET /api/v1/customers`, `GET /api/v1/customers/{customer_id}`, `PATCH /api/v1/customers/{customer_id}`
 - **Customer devices (`M4-02`, `MANAGER` and `FRONT_DESK`):** `POST /api/v1/customers/{customer_id}/devices`, `GET /api/v1/customers/{customer_id}/devices`, `GET /api/v1/devices`, `GET /api/v1/devices/{device_id}`, `PATCH /api/v1/devices/{device_id}`
 - **Service requests (`M4-03`, `MANAGER` and `FRONT_DESK`):** `POST /api/v1/service-requests`, `GET /api/v1/service-requests`, `GET /api/v1/service-requests/{request_id}`, `GET /api/v1/service-requests/{request_id}/status`, `GET /api/v1/customers/{customer_id}/service-requests`
+- **Request review and job cards (`M4-04`):** `PATCH /api/v1/service-requests/{request_id}/status` and `POST /api/v1/service-requests/{request_id}/jobs` (`MANAGER` only); `GET /api/v1/service-requests/{request_id}/jobs`, `GET /api/v1/service-jobs/{job_id}` (`MANAGER` and `FRONT_DESK`)
 - **Role-specific dashboards (`M3-07`, mock data initially):** `GET /api/v1/dashboards/manager`, `GET /api/v1/dashboards/technician`, `GET /api/v1/dashboards/front-desk`
 
 See `docs/api/README.md` for full contracts and authorization matrices.

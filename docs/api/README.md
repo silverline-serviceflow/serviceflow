@@ -64,6 +64,14 @@
 | `GET` | `/api/v1/service-requests/{request_id}/status` | `MANAGER`, `FRONT_DESK` | Retrieve only the current status |
 | `GET` | `/api/v1/customers/{customer_id}/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests of one customer |
 
+### Request Review & Job Cards (`M4-04`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `PATCH` | `/api/v1/service-requests/{request_id}/status` | `MANAGER` | Mark a request under review, rejected or cancelled; `422 INVALID_REQUEST_STATUS` if not allowed |
+| `POST` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER` | Create a job card and mark the request converted |
+| `GET` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER`, `FRONT_DESK` | Paginated jobs of one request |
+| `GET` | `/api/v1/service-jobs/{job_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one job card |
+
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
