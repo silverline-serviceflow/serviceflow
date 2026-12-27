@@ -184,6 +184,14 @@ def sign_in(client: TestClient, role: StaffRole) -> None:
     client.app.dependency_overrides[get_current_active_user] = lambda: user
 
 
+def new_customer(client: TestClient, phone: str) -> str:
+    """Record a customer and return their ID."""
+    body = {"full_name": "Test Customer", "phone_primary": phone}
+    response = client.post("/api/v1/customers", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()["customer_id"]
+
+
 @pytest.fixture()
 def staff(client: TestClient) -> TestClient:
     """Client signed in as front desk staff."""
