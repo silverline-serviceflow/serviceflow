@@ -32,6 +32,7 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.part_consumptions import SqlAlchemyPartConsumptionRepository
 from app.repositories.part_issues import SqlAlchemyPartIssueRepository
 from app.repositories.part_requests import SqlAlchemyPartRequestRepository
 from app.repositories.parts import SqlAlchemyPartRepository
@@ -52,6 +53,7 @@ from app.repositories.stock import (
 )
 from app.services.auth import AuthService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.part_consumptions import PartConsumptionService
 from app.services.part_issues import PartIssueService
 from app.services.part_requests import PartRequestService
 from app.services.parts import PartsService
@@ -125,6 +127,17 @@ def get_part_issue_repository(db: DbSessionDep) -> SqlAlchemyPartIssueRepository
 PartIssueRepoDep = Annotated[
     SqlAlchemyPartIssueRepository,
     Depends(get_part_issue_repository),
+]
+
+
+def get_part_consumption_repository(db: DbSessionDep) -> SqlAlchemyPartConsumptionRepository:
+    """Return the SQLAlchemy parts consumption repository bound to the request session."""
+    return SqlAlchemyPartConsumptionRepository(db)
+
+
+PartConsumptionRepoDep = Annotated[
+    SqlAlchemyPartConsumptionRepository,
+    Depends(get_part_consumption_repository),
 ]
 
 
@@ -289,6 +302,23 @@ PartIssueServiceDep = Annotated[
 ]
 
 
+def get_part_consumption_service(
+    consumption_repo: PartConsumptionRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartConsumptionService:
+    """Construct the PartConsumptionService for the current request."""
+    return PartConsumptionService(
+        consumption_repo=consumption_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartConsumptionServiceDep = Annotated[
+    PartConsumptionService,
+    Depends(get_part_consumption_service),
+]
+
+
 def get_dashboard_service() -> DashboardService:
     """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
     return DashboardService(provider=MockDashboardDataProvider())
@@ -421,6 +451,10 @@ TechnicianPartsRequesterDep = Annotated[
 PartsConsumptionRecorderDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_CONSUMPTION_RECORD)),
+]
+PartsConsumptionViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_CONSUMPTION_VIEW)),
 ]
 PartsReturnRecorderDep = Annotated[
     StaffUserRecord,
