@@ -37,6 +37,7 @@ from app.repositories.part_issues import SqlAlchemyPartIssueRepository
 from app.repositories.part_requests import SqlAlchemyPartRequestRepository
 from app.repositories.part_returns import SqlAlchemyPartReturnRepository
 from app.repositories.parts import SqlAlchemyPartRepository
+from app.repositories.parts_reconciliation import SqlAlchemyPartsReconciliationRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
     SqlAlchemyRoleRepository,
@@ -59,6 +60,7 @@ from app.services.part_issues import PartIssueService
 from app.services.part_requests import PartRequestService
 from app.services.part_returns import PartReturnService
 from app.services.parts import PartsService
+from app.services.parts_reconciliation import PartsReconciliationService
 from app.services.stock import StockBalanceService, StockLocationService
 from app.services.users import StaffUserAdminService
 
@@ -151,6 +153,19 @@ def get_part_return_repository(db: DbSessionDep) -> SqlAlchemyPartReturnReposito
 PartReturnRepoDep = Annotated[
     SqlAlchemyPartReturnRepository,
     Depends(get_part_return_repository),
+]
+
+
+def get_parts_reconciliation_repository(
+    db: DbSessionDep,
+) -> SqlAlchemyPartsReconciliationRepository:
+    """Return the SQLAlchemy parts reconciliation repository bound to the request session."""
+    return SqlAlchemyPartsReconciliationRepository(db)
+
+
+PartsReconciliationRepoDep = Annotated[
+    SqlAlchemyPartsReconciliationRepository,
+    Depends(get_parts_reconciliation_repository),
 ]
 
 
@@ -349,6 +364,23 @@ PartReturnServiceDep = Annotated[
 ]
 
 
+def get_parts_reconciliation_service(
+    reconciliation_repo: PartsReconciliationRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartsReconciliationService:
+    """Construct the PartsReconciliationService for the current request."""
+    return PartsReconciliationService(
+        reconciliation_repo=reconciliation_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartsReconciliationServiceDep = Annotated[
+    PartsReconciliationService,
+    Depends(get_parts_reconciliation_service),
+]
+
+
 def get_dashboard_service() -> DashboardService:
     """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
     return DashboardService(provider=MockDashboardDataProvider())
@@ -493,6 +525,15 @@ PartsReturnRecorderDep = Annotated[
 PartsReturnViewerDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_RETURN_VIEW)),
+]
+PartsReconciliationViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(
+        require_permissions(
+            Permission.PARTS_CONSUMPTION_VIEW,
+            Permission.PARTS_RETURN_VIEW,
+        )
+    ),
 ]
 StockAdjusterDep = Annotated[
     StaffUserRecord,

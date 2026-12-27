@@ -224,9 +224,9 @@ class SqlAlchemyPartReturnRepository:
     def _totals_for_issue_items(
         self,
         issue_item_ids: Sequence[uuid.UUID],
-    ) -> tuple[dict[uuid.UUID, Decimal], dict[uuid.UUID, Decimal]]:
+    ) -> tuple[dict[uuid.UUID, Decimal], dict[uuid.UUID, Decimal], dict[uuid.UUID, Decimal]]:
         if not issue_item_ids:
-            return {}, {}
+            return {}, {}, {}
 
         consumed_rows = (
             self._db.execute(
@@ -252,9 +252,31 @@ class SqlAlchemyPartReturnRepository:
             .mappings()
             .all()
         )
+        adjusted_rows = (
+            self._db.execute(
+                select(
+                    stock_movement.c.issue_item_id,
+                    func.coalesce(func.sum(stock_movement.c.quantity), 0).label("total"),
+                )
+                .where(
+                    and_(
+                        stock_movement.c.issue_item_id.in_(issue_item_ids),
+                        stock_movement.c.consumption_id.is_(None),
+                        stock_movement.c.return_item_id.is_(None),
+                        stock_movement.c.movement_type.in_(
+                            [StockMovementType.ADJUSTMENT.value, StockMovementType.DAMAGE.value]
+                        ),
+                    )
+                )
+                .group_by(stock_movement.c.issue_item_id)
+            )
+            .mappings()
+            .all()
+        )
         consumed_map = {row["issue_item_id"]: _quantize_qty(row["total"]) for row in consumed_rows}
         returned_map = {row["issue_item_id"]: _quantize_qty(row["total"]) for row in returned_rows}
-        return consumed_map, returned_map
+        adjusted_map = {row["issue_item_id"]: _quantize_qty(row["total"]) for row in adjusted_rows}
+        return consumed_map, returned_map, adjusted_map
 
     def _returned_by_condition_for_issue_items(
         self,
@@ -408,7 +430,7 @@ class SqlAlchemyPartReturnRepository:
         )
         rows = self._db.execute(stmt).mappings().all()
         issue_item_ids = list({row["issue_item_id"] for row in rows})
-        consumed_map, returned_map = self._totals_for_issue_items(issue_item_ids)
+        consumed_map, returned_map, adjusted_map = self._totals_for_issue_items(issue_item_ids)
 
         grouped: dict[uuid.UUID, list[PartReturnItemRecord]] = {rid: [] for rid in return_ids}
         for row in rows:
@@ -416,9 +438,10 @@ class SqlAlchemyPartReturnRepository:
             issued_qty = _quantize_qty(row["issued_quantity"])
             total_consumed = consumed_map.get(row["issue_item_id"], Decimal("0.000"))
             total_returned = returned_map.get(row["issue_item_id"], Decimal("0.000"))
+            total_adjusted = adjusted_map.get(row["issue_item_id"], Decimal("0.000"))
             outstanding = max(
                 Decimal("0.000"),
-                _quantize_qty(issued_qty - total_consumed - total_returned),
+                _quantize_qty(issued_qty - total_consumed - total_returned - total_adjusted),
             )
             mv_type = StockMovementType(row["movement_type"]) if row["movement_type"] else None
             grouped[row["part_return_id"]].append(
@@ -729,7 +752,7 @@ class SqlAlchemyPartReturnRepository:
                     )
 
                 # 8. Validate BR-019 outstanding quantities across cumulative lines per issue_item
-                consumed_map, prev_returned_map = self._totals_for_issue_items(
+                consumed_map, prev_returned_map, adjusted_map = self._totals_for_issue_items(
                     sorted_issue_item_ids
                 )
                 batch_qty_by_issue_item: dict[uuid.UUID, Decimal] = {}
@@ -743,7 +766,10 @@ class SqlAlchemyPartReturnRepository:
                     issued_qty = _quantize_qty(line_rows[iid]["issued_quantity"])
                     prev_consumed = consumed_map.get(iid, Decimal("0.000"))
                     prev_returned = prev_returned_map.get(iid, Decimal("0.000"))
-                    outstanding_before = _quantize_qty(issued_qty - prev_consumed - prev_returned)
+                    prev_adjusted = adjusted_map.get(iid, Decimal("0.000"))
+                    outstanding_before = _quantize_qty(
+                        issued_qty - prev_consumed - prev_returned - prev_adjusted
+                    )
                     if outstanding_before <= Decimal("0.000"):
                         raise ConflictError(
                             "No outstanding issued quantity remains to return for this item.",
@@ -925,9 +951,12 @@ class SqlAlchemyPartReturnRepository:
                         prev_returned_map.get(draft.issue_item_id, Decimal("0.000"))
                         + batch_qty_by_issue_item[draft.issue_item_id]
                     )
+                    total_adjusted = adjusted_map.get(draft.issue_item_id, Decimal("0.000"))
                     outstanding_after = max(
                         Decimal("0.000"),
-                        _quantize_qty(issued_qty - total_consumed - total_returned),
+                        _quantize_qty(
+                            issued_qty - total_consumed - total_returned - total_adjusted
+                        ),
                     )
                     created_item_records.append(
                         PartReturnItemRecord(
@@ -1143,7 +1172,7 @@ class SqlAlchemyPartReturnRepository:
             .all()
         )
         issue_item_ids = [row["issue_item_id"] for row in line_rows]
-        consumed_map, returned_map = self._totals_for_issue_items(issue_item_ids)
+        consumed_map, returned_map, adjusted_map = self._totals_for_issue_items(issue_item_ids)
         cond_map = self._returned_by_condition_for_issue_items(issue_item_ids)
 
         return_count = int(
@@ -1161,12 +1190,13 @@ class SqlAlchemyPartReturnRepository:
             issued_qty = _quantize_qty(row["issued_quantity"])
             total_consumed = consumed_map.get(iid, Decimal("0.000"))
             total_returned = returned_map.get(iid, Decimal("0.000"))
+            total_adjusted = adjusted_map.get(iid, Decimal("0.000"))
             good_qty, damaged_qty, defective_qty = cond_map.get(
                 iid, (Decimal("0.000"), Decimal("0.000"), Decimal("0.000"))
             )
             outstanding = max(
                 Decimal("0.000"),
-                _quantize_qty(issued_qty - total_consumed - total_returned),
+                _quantize_qty(issued_qty - total_consumed - total_returned - total_adjusted),
             )
             if outstanding > Decimal("0.000"):
                 any_outstanding = True

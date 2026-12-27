@@ -183,9 +183,9 @@ class SqlAlchemyPartConsumptionRepository:
     def _totals_for_issue_items(
         self,
         issue_item_ids: Sequence[uuid.UUID],
-    ) -> tuple[dict[uuid.UUID, Decimal], dict[uuid.UUID, Decimal]]:
+    ) -> tuple[dict[uuid.UUID, Decimal], dict[uuid.UUID, Decimal], dict[uuid.UUID, Decimal]]:
         if not issue_item_ids:
-            return {}, {}
+            return {}, {}, {}
 
         consumed_rows = (
             self._db.execute(
@@ -211,9 +211,31 @@ class SqlAlchemyPartConsumptionRepository:
             .mappings()
             .all()
         )
+        adjusted_rows = (
+            self._db.execute(
+                select(
+                    stock_movement.c.issue_item_id,
+                    func.coalesce(func.sum(stock_movement.c.quantity), 0).label("total"),
+                )
+                .where(
+                    and_(
+                        stock_movement.c.issue_item_id.in_(issue_item_ids),
+                        stock_movement.c.consumption_id.is_(None),
+                        stock_movement.c.return_item_id.is_(None),
+                        stock_movement.c.movement_type.in_(
+                            [StockMovementType.ADJUSTMENT.value, StockMovementType.DAMAGE.value]
+                        ),
+                    )
+                )
+                .group_by(stock_movement.c.issue_item_id)
+            )
+            .mappings()
+            .all()
+        )
         consumed_map = {row["issue_item_id"]: _quantize_qty(row["total"]) for row in consumed_rows}
         returned_map = {row["issue_item_id"]: _quantize_qty(row["total"]) for row in returned_rows}
-        return consumed_map, returned_map
+        adjusted_map = {row["issue_item_id"]: _quantize_qty(row["total"]) for row in adjusted_rows}
+        return consumed_map, returned_map, adjusted_map
 
     def _consumption_select(self) -> Any:
         return select(
@@ -273,13 +295,14 @@ class SqlAlchemyPartConsumptionRepository:
         *,
         total_consumed: Decimal,
         total_returned: Decimal,
+        total_adjusted: Decimal = Decimal("0.000"),
     ) -> PartConsumptionRecord:
         consumed_at = _ensure_utc(row["consumed_at"])
         assert consumed_at is not None
         issued_qty = _quantize_qty(row["issued_quantity"])
         outstanding = max(
             Decimal("0.000"),
-            _quantize_qty(issued_qty - total_consumed - total_returned),
+            _quantize_qty(issued_qty - total_consumed - total_returned - total_adjusted),
         )
         return PartConsumptionRecord(
             consumption_id=row["consumption_id"],
@@ -460,12 +483,17 @@ class SqlAlchemyPartConsumptionRepository:
                             code="DUPLICATE_PART_CONSUMPTION",
                         )
 
-                # 6. Calculate outstanding issued quantity (BR-019: issued - consumed - returned)
-                consumed_map, returned_map = self._totals_for_issue_items([issue_item_id])
+                # 6. Calculate outstanding qty (BR-019: issued - consumed - returned - adjusted)
+                consumed_map, returned_map, adjusted_map = self._totals_for_issue_items(
+                    [issue_item_id]
+                )
                 prev_consumed = consumed_map.get(issue_item_id, Decimal("0.000"))
                 prev_returned = returned_map.get(issue_item_id, Decimal("0.000"))
+                prev_adjusted = adjusted_map.get(issue_item_id, Decimal("0.000"))
                 issued_qty = _quantize_qty(line_row["issued_quantity"])
-                outstanding_before = _quantize_qty(issued_qty - prev_consumed - prev_returned)
+                outstanding_before = _quantize_qty(
+                    issued_qty - prev_consumed - prev_returned - prev_adjusted
+                )
 
                 if outstanding_before <= Decimal("0.000"):
                     raise ConflictError(
@@ -524,7 +552,9 @@ class SqlAlchemyPartConsumptionRepository:
                 )
 
                 new_total_consumed = _quantize_qty(prev_consumed + qty)
-                outstanding_after = _quantize_qty(issued_qty - new_total_consumed - prev_returned)
+                outstanding_after = _quantize_qty(
+                    issued_qty - new_total_consumed - prev_returned - prev_adjusted
+                )
                 created_record = PartConsumptionRecord(
                     consumption_id=consumption_id,
                     issue_item_id=issue_item_id,
@@ -627,12 +657,13 @@ class SqlAlchemyPartConsumptionRepository:
             .all()
         )
         issue_item_ids = list({row["issue_item_id"] for row in rows})
-        consumed_map, returned_map = self._totals_for_issue_items(issue_item_ids)
+        consumed_map, returned_map, adjusted_map = self._totals_for_issue_items(issue_item_ids)
         return [
             self._to_consumption_record(
                 row,
                 total_consumed=consumed_map.get(row["issue_item_id"], Decimal("0.000")),
                 total_returned=returned_map.get(row["issue_item_id"], Decimal("0.000")),
+                total_adjusted=adjusted_map.get(row["issue_item_id"], Decimal("0.000")),
             )
             for row in rows
         ], total
@@ -654,11 +685,14 @@ class SqlAlchemyPartConsumptionRepository:
         )
         if row is None:
             return None
-        consumed_map, returned_map = self._totals_for_issue_items([row["issue_item_id"]])
+        consumed_map, returned_map, adjusted_map = self._totals_for_issue_items(
+            [row["issue_item_id"]]
+        )
         return self._to_consumption_record(
             row,
             total_consumed=consumed_map.get(row["issue_item_id"], Decimal("0.000")),
             total_returned=returned_map.get(row["issue_item_id"], Decimal("0.000")),
+            total_adjusted=adjusted_map.get(row["issue_item_id"], Decimal("0.000")),
         )
 
     def get_issue_item_outstanding(
@@ -714,13 +748,14 @@ class SqlAlchemyPartConsumptionRepository:
         if row is None:
             return None
 
-        consumed_map, returned_map = self._totals_for_issue_items([issue_item_id])
+        consumed_map, returned_map, adjusted_map = self._totals_for_issue_items([issue_item_id])
         total_consumed = consumed_map.get(issue_item_id, Decimal("0.000"))
         total_returned = returned_map.get(issue_item_id, Decimal("0.000"))
+        total_adjusted = adjusted_map.get(issue_item_id, Decimal("0.000"))
         issued_qty = _quantize_qty(row["issued_quantity"])
         outstanding = max(
             Decimal("0.000"),
-            _quantize_qty(issued_qty - total_consumed - total_returned),
+            _quantize_qty(issued_qty - total_consumed - total_returned - total_adjusted),
         )
         consumption_count = int(
             self._db.execute(
