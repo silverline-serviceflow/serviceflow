@@ -1,7 +1,7 @@
 # M6-07 Unused and Damaged Parts Returns API
 
 - **Module:** M6-07 — Technician Unused, Damaged, and Defective Parts Returns & Role-Scoped Retrieval
-- **Database Schema:** Reuses existing `part_return`, `part_return_item`, `part_issue`, `part_issue_item`, `part_consumption`, `stock_balance`, `stock_movement`, and `audit_log` tables from approved baseline `0001` and M6-05 revision `0002`. **No additional migration required.**
+- **Database Schema:** Reuses existing `part_return`, `part_return_item`, `part_issue`, `part_issue_item`, `part_consumption`, `stock_balance`, `stock_movement`, and `audit_log` tables from approved baseline `0001` and M6-05 revision `0003`. **No additional migration required.**
 
 ---
 

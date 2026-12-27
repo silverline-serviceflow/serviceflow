@@ -2,7 +2,7 @@
 
 - **Module:** M6-05 (`KAN-341`) — Manager Parts Issue from Common SHOP Stock
 - **Status:** IMPLEMENTATION COMPLETE – LOCAL VERIFICATION COMPLETE – POSTGRESQL 17 VERIFICATION PENDING.
-- **Database Migration:** Child Alembic revision `0002` (`0002_make_part_issue_destination_location_nullable.py`, `down_revision = "0001"`). Baseline migration `0001` is unmodified.
+- **Database Migration:** Child Alembic revision `0003` (`0003_make_part_issue_destination_location_nullable.py`, `down_revision = "0002"`). Baseline migration `0001` and M4-01 sequence migration `0002` are unmodified.
 
 ---
 
@@ -30,7 +30,7 @@ All endpoints live under `/api/v1/part-issues` and require `PartsIssuerDep` (`Pe
 
 ## 3. Single-Location Issue & Stock Deduction Workflow
 
-Aligned with the confirmed single common `SHOP` stock location policy (no `TECHNICIAN_CUSTODY` locations) and Alembic revision `0002`:
+Aligned with the confirmed single common `SHOP` stock location policy (no `TECHNICIAN_CUSTODY` locations) and Alembic revision `0003`:
 
 1. Acquire request-level advisory lock (`pg_advisory_xact_lock(hashtextextended(...))` on PostgreSQL; per-key `threading.Lock` on SQLite) and `SELECT ... FOR UPDATE` on `part_request` and targeted `part_request_item` rows.
 2. Validate `part_request.request_status ∈ {'APPROVED', 'PARTIALLY_APPROVED'}` and optional `reference_code` uniqueness (`409 DUPLICATE_PART_ISSUE`).
@@ -77,7 +77,7 @@ Aligned with the confirmed single common `SHOP` stock location policy (no `TECHN
 
 ---
 
-## 6. Migration `0002` Downgrade Safety & PostgreSQL 17 Verification
+## 6. Migration `0003` Downgrade Safety & PostgreSQL 17 Verification
 
-- **NULL-record downgrade safeguard:** Migration `0002` (`0002_make_part_issue_destination_location_nullable.py`) explicitly checks `SELECT COUNT(*) FROM part_issue WHERE destination_location_id IS NULL` before executing `ALTER TABLE ... SET NOT NULL`. If any single-SHOP issue rows with `NULL` `destination_location_id` exist, `alembic downgrade 0001` aborts cleanly with a `RuntimeError` so no data is silently lost and the schema is never left partially modified.
+- **NULL-record downgrade safeguard:** Migration `0003` (`0003_make_part_issue_destination_location_nullable.py`, `down_revision = "0002"`) explicitly checks `SELECT COUNT(*) FROM part_issue WHERE destination_location_id IS NULL` before executing `ALTER TABLE ... SET NOT NULL`. If any single-SHOP issue rows with `NULL` `destination_location_id` exist, `alembic downgrade 0002` aborts cleanly with a `RuntimeError` so no data is silently lost and the schema is never left partially modified.
 - **PostgreSQL 17 verification:** Automated live PostgreSQL 17 migration, NULL-record downgrade, transaction rollback, `FOR UPDATE` / `pg_advisory_xact_lock(hashtextextended(...))` locking, and concurrency tests live in `backend/tests/test_part_issues_postgres_integration.py` and execute in GitHub Actions CI (`Backend and PostgreSQL 17`, `RUN_DB_INTEGRATION_TESTS=1`).

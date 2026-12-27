@@ -1,7 +1,7 @@
 """make part_issue destination_location_id nullable for single shop stock location
 
-Revision ID: 0002
-Revises: 0001
+Revision ID: 0003
+Revises: 0002
 Create Date: 2026-12-27 22:25:00.000000
 """
 
@@ -12,8 +12,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0002"
-down_revision: str | None = "0001"
+revision: str = "0003"
+down_revision: str | None = "0002"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -44,7 +44,7 @@ def downgrade() -> None:
         )
         if null_count > 0:
             raise RuntimeError(
-                f"Cannot downgrade migration 0002 to 0001: {null_count} part_issue row(s) "
+                f"Cannot downgrade migration 0003 to 0002: {null_count} part_issue row(s) "
                 "have NULL destination_location_id. Resolve or archive those rows before "
                 "restoring NOT NULL."
             )

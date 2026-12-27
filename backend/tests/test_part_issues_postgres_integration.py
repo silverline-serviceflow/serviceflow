@@ -382,8 +382,8 @@ def _create_approved_request_pg17(
     )
 
 
-def test_postgres17_migration_0002_nullability_and_safe_downgrade() -> None:
-    """Verify PG 17 migration 0002 nullability, clean 0002->0001->0002, and NULL-row safeguard."""
+def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
+    """Verify PG 17 migration 0003 nullability, clean 0003->0002->0003, and NULL-row safeguard."""
     _assert_postgres_17()
     cfg = _alembic_config()
 
@@ -404,28 +404,35 @@ def test_postgres17_migration_0002_nullability_and_safe_downgrade() -> None:
             }
         return rev, cols["source_location_id"], cols["destination_location_id"]
 
-    # 1. Confirm current migrated state is 0002 with nullable destination_location_id
+    # 1. Confirm current migrated state is 0003 with nullable destination_location_id
     rev, src_null, dst_null = _inspect_state()
-    assert rev == "0002"
+    assert rev == "0003"
     assert src_null == "NO"
     assert dst_null == "YES"
 
-    # 2. Verify clean downgrade 0002 -> 0001 and re-upgrade 0001 -> 0002 (no NULL rows present)
+    # 2. Verify clean downgrade 0003 -> 0002 and re-upgrade 0002 -> 0003 (no NULL rows present)
     dispose_engine()
-    alembic_command.downgrade(cfg, "0001")
+    alembic_command.downgrade(cfg, "0002")
     rev_down, src_down, dst_down = _inspect_state()
-    assert rev_down == "0001"
+    assert rev_down == "0002"
     assert src_down == "NO"
     assert dst_down == "NO"
+
+    # Verify M4-01 migration 0002 sequences remain intact at revision 0002
+    with get_engine().connect() as conn:
+        seqs = set(
+            conn.scalars(text("SELECT sequencename FROM pg_sequences WHERE schemaname = 'public'"))
+        )
+    assert {"customer_code_seq", "request_number_seq", "job_number_seq"} <= seqs
 
     dispose_engine()
     alembic_command.upgrade(cfg, "head")
     rev_up, src_up, dst_up = _inspect_state()
-    assert rev_up == "0002"
+    assert rev_up == "0003"
     assert src_up == "NO"
     assert dst_up == "YES"
 
-    # 3. Verify downgrade 0002 -> 0001 FAILS SAFELY when a NULL destination_location_id row exists
+    # 3. Verify downgrade 0003 -> 0002 FAILS SAFELY when a NULL destination_location_id row exists
     with _isolated_pg17_fixture() as env:
         factory = get_session_factory()
         with factory() as session:
@@ -454,12 +461,12 @@ def test_postgres17_migration_0002_nullability_and_safe_downgrade() -> None:
 
         # Close pooled connections before running Alembic DDL downgrade attempt
         dispose_engine()
-        with pytest.raises(RuntimeError, match="Cannot downgrade migration 0002 to 0001"):
-            alembic_command.downgrade(cfg, "0001")
+        with pytest.raises(RuntimeError, match="Cannot downgrade migration 0003 to 0002"):
+            alembic_command.downgrade(cfg, "0002")
 
         # Schema, Alembic version, and NULL issue row must all remain completely intact
         rev_after, _, dst_after = _inspect_state()
-        assert rev_after == "0002"
+        assert rev_after == "0003"
         assert dst_after == "YES"
         with get_session_factory()() as verify_session:
             still_present = verify_session.execute(

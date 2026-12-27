@@ -283,8 +283,8 @@ def _create_and_approve_request(
     )
 
 
-def test_migration_0002_metadata_and_single_alembic_head() -> None:
-    """Verify migration 0002 chain, single head, and nullable destination_location_id."""
+def test_migration_0003_metadata_and_single_alembic_head() -> None:
+    """Verify 0001->0002->0003 chain, single head, and nullable destination_location_id."""
     assert part_issue.c.source_location_id.nullable is False
     assert part_issue.c.destination_location_id.nullable is True
 
@@ -294,7 +294,10 @@ def test_migration_0002_metadata_and_single_alembic_head() -> None:
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["0002"]
+    assert heads == ["0003"]
+    rev_0003 = script.get_revision("0003")
+    assert rev_0003 is not None
+    assert rev_0003.down_revision == "0002"
     rev_0002 = script.get_revision("0002")
     assert rev_0002 is not None
     assert rev_0002.down_revision == "0001"

@@ -1,7 +1,7 @@
 # M6-08 Outstanding Custody & Parts Reconciliation API
 
 - **Module:** M6-08 — Technician Outstanding Custody Calculation, Discrepancy Reconciliation & Job-Closure Gate
-- **Database Schema:** Reuses existing `part_issue`, `part_issue_item`, `part_consumption`, `part_return`, `part_return_item`, `stock_movement`, `service_job`, `technician`, `technician_assignment`, and `audit_log` tables from approved baseline `0001` and M6-05 revision `0002`. **No additional migration required.**
+- **Database Schema:** Reuses existing `part_issue`, `part_issue_item`, `part_consumption`, `part_return`, `part_return_item`, `stock_movement`, `service_job`, `technician`, `technician_assignment`, and `audit_log` tables from approved baseline `0001` and M6-05 revision `0003`. **No additional migration required.**
 
 ---
 

@@ -1,12 +1,19 @@
 """Shared pytest fixtures for the FastAPI backend test suite."""
 
+import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
     get_audit_log_repository,
+    get_current_active_user,
     get_failed_login_tracker_dep,
     get_login_rate_limiter_dep,
     get_role_repository,
@@ -21,7 +28,10 @@ from app.core.security import (
     InMemoryTokenRevocationStore,
     hash_password,
 )
+from app.db.base import Base
+from app.db.session import get_db_session
 from app.main import create_application
+from app.models.security import AppUser
 from app.repositories.staff_users import (
     InMemoryAuditLogRepository,
     InMemoryRoleRepository,
@@ -31,6 +41,7 @@ from app.repositories.staff_users import (
 
 TEST_JWT_SECRET = "TestOnlyJwtSigningKey_9f8e7d6c5b4a3210_Silverline!"
 TEST_STAFF_PASSWORD = "StaffPass#2026!Secure"
+USER_ID = UUID(int=1)
 
 
 @pytest.fixture()
@@ -155,3 +166,72 @@ def client(
             yield test_client
     finally:
         app.dependency_overrides.clear()
+
+
+def sign_in(client: TestClient, role: StaffRole) -> None:
+    """Act as staff member USER_ID holding one role."""
+    user = StaffUserRecord(
+        user_id=USER_ID,
+        full_name="Test Staff",
+        email="staff@silverline.example.com",
+        username="test.staff",
+        password_hash="unused",
+        phone=None,
+        is_active=True,
+        roles=(role,),
+        created_at=datetime.now(UTC),
+    )
+    client.app.dependency_overrides[get_current_active_user] = lambda: user
+
+
+@pytest.fixture()
+def staff(client: TestClient) -> TestClient:
+    """Client signed in as front desk staff."""
+    sign_in(client, StaffRole.FRONT_DESK)
+    return client
+
+
+@pytest.fixture(scope="session")
+def engine() -> Iterator[Engine]:
+    """Use a throwaway schema so tests never touch existing tables."""
+    if os.getenv("RUN_DB_INTEGRATION_TESTS") != "1":
+        pytest.skip("Set RUN_DB_INTEGRATION_TESTS=1 to run PostgreSQL 17 tests.")
+    url = Settings().database_url
+    schema = f"test_{uuid4().hex}"
+    admin = create_engine(url)
+    with admin.begin() as connection:
+        connection.execute(text(f"CREATE SCHEMA {schema}"))
+    test_engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        Base.metadata.create_all(test_engine)
+        with Session(test_engine) as session:
+            session.add(
+                AppUser(
+                    user_id=USER_ID,
+                    full_name="Test Staff",
+                    email="staff@silverline.example.com",
+                    username="test.staff",
+                    password_hash="unused",
+                )
+            )
+            session.commit()
+        yield test_engine
+    finally:
+        test_engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        admin.dispose()
+
+
+@pytest.fixture()
+def db_client(staff: TestClient, engine: Engine) -> TestClient:
+    """Signed-in client using an empty PostgreSQL schema."""
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE customer CASCADE"))
+
+    def session() -> Iterator[Session]:
+        with Session(engine, autoflush=False, expire_on_commit=False) as db:
+            yield db
+
+    staff.app.dependency_overrides[get_db_session] = session
+    return staff

@@ -1,7 +1,7 @@
 # M6-06 Parts Consumption API (`KAN-342`)
 
 - **Module:** M6-06 (`KAN-342`) — Technician Parts Consumption Recording & Retrieval
-- **Database Schema:** Reuses existing `part_consumption`, `part_issue_item`, `part_issue`, `part_return_item`, `stock_movement`, and `audit_log` tables from approved baseline `0001` and M6-05 revision `0002`. **No additional migration required.**
+- **Database Schema:** Reuses existing `part_consumption`, `part_issue_item`, `part_issue`, `part_return_item`, `stock_movement`, and `audit_log` tables from approved baseline `0001` and M6-05 revision `0003`. **No additional migration required.**
 
 ---
 
