@@ -4,9 +4,17 @@ import { useEffect, useState } from "react";
 
 import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
+import type { UserRole } from "@/constants/navigation";
+
+const DEV_USER_NAMES: Record<UserRole, string> = {
+  OWNER_MANAGER: "Nimasha Gayathri",
+  TECHNICIAN: "Field Technician",
+  FRONT_DESK: "Front Desk Staff",
+};
 
 /**
- * Shared responsive dashboard shell managing desktop sidebar and mobile drawer navigation.
+ * Shared responsive dashboard shell managing desktop sidebar, mobile drawer,
+ * and temporary development role identity until M2-03 auth integration lands.
  */
 export function DashboardShell({
   children,
@@ -14,6 +22,7 @@ export function DashboardShell({
   children: React.ReactNode;
 }>) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [activeRole, setActiveRole] = useState<UserRole>("OWNER_MANAGER");
 
   useEffect(() => {
     if (!isMobileMenuOpen) {
@@ -33,7 +42,7 @@ export function DashboardShell({
   return (
     <div className="flex min-h-screen">
       {/* Desktop sidebar */}
-      <Sidebar className="hidden md:flex" />
+      <Sidebar role={activeRole} className="hidden md:flex" />
 
       {/* Mobile slide-over navigation */}
       {isMobileMenuOpen ? (
@@ -49,6 +58,7 @@ export function DashboardShell({
             aria-hidden="true"
           />
           <Sidebar
+            role={activeRole}
             className="relative z-10 h-full shadow-lg"
             onNavigate={() => setIsMobileMenuOpen(false)}
             showCloseButton
@@ -57,7 +67,12 @@ export function DashboardShell({
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar onOpenMobileMenu={() => setIsMobileMenuOpen(true)} />
+        <Topbar
+          role={activeRole}
+          onRoleChange={setActiveRole}
+          userName={DEV_USER_NAMES[activeRole]}
+          onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
+        />
         <main className="flex-1 p-4 sm:p-6">{children}</main>
       </div>
     </div>
