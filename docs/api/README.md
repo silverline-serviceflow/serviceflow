@@ -38,6 +38,14 @@
 | `PATCH` | `/api/v1/users/{user_id}/status` | `MANAGER` | Activate or deactivate staff account |
 | `PUT` | `/api/v1/users/{user_id}/roles` | `MANAGER` | Assign approved roles (`MANAGER`, `TECHNICIAN`, `FRONT_DESK`) |
 
+### Customer Records (`M4-01`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/customers` | `MANAGER`, `FRONT_DESK` | Record a customer; `409 POSSIBLE_DUPLICATE_CUSTOMER` unless `allow_duplicate_phone` is `true` |
+| `GET` | `/api/v1/customers` | `MANAGER`, `FRONT_DESK` | Paginated customers; filter by `search` or complete `phone` |
+| `GET` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one customer |
+| `PATCH` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied contact details |
+
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |

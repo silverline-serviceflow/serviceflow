@@ -98,6 +98,7 @@ Do not commit `.env`.
 - **Operational probes:** `GET /health/live`, `GET /health/ready`, `GET /api/v1/`
 - **Staff authentication (`M3-03`):** `POST /api/v1/auth/login`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout` (all emit `Cache-Control: no-store` and `Pragma: no-cache`)
 - **Staff user & role administration (`M3-05`, `MANAGER` only):** `GET /api/v1/users/roles`, `POST /api/v1/users`, `GET /api/v1/users`, `GET /api/v1/users/{user_id}`, `PATCH /api/v1/users/{user_id}/status`, `PUT /api/v1/users/{user_id}/roles`
+- **Customer records (`M4-01`, `MANAGER` and `FRONT_DESK`):** `POST /api/v1/customers`, `GET /api/v1/customers`, `GET /api/v1/customers/{customer_id}`, `PATCH /api/v1/customers/{customer_id}`
 - **Role-specific dashboards (`M3-07`, mock data initially):** `GET /api/v1/dashboards/manager`, `GET /api/v1/dashboards/technician`, `GET /api/v1/dashboards/front-desk`
 
 See `docs/api/README.md` for full contracts and authorization matrices.
@@ -141,10 +142,10 @@ ruff check .
 ruff format --check .
 ```
 
-The default `pytest` suite isolates database access so unit and repository tests run cleanly offline without requiring PostgreSQL. To run the opt-in live PostgreSQL 17 integration tests against your running Docker database:
+The default `pytest` suite isolates database access so unit and repository tests run cleanly offline without requiring PostgreSQL. To run the opt-in live PostgreSQL 17 tests against your running Docker database (the M4 tests use their own temporary schema):
 
 ```powershell
 $env:RUN_DB_INTEGRATION_TESTS = "1"
-pytest -v -m integration
+pytest -v
 Remove-Item Env:RUN_DB_INTEGRATION_TESTS
 ```
