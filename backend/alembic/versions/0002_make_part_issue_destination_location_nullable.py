@@ -29,7 +29,25 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Restore NOT NULL on part_issue.destination_location_id (requires no NULL rows)."""
+    """Restore NOT NULL on part_issue.destination_location_id when no NULL rows exist.
+
+    Explicitly aborts before DDL if any single-SHOP issue rows have NULL
+    destination_location_id so downgrading never silently loses data or leaves
+    a partially modified schema.
+    """
+    if not op.get_context().as_sql:
+        bind = op.get_bind()
+        null_count = int(
+            bind.execute(
+                sa.text("SELECT COUNT(*) FROM part_issue WHERE destination_location_id IS NULL")
+            ).scalar_one()
+        )
+        if null_count > 0:
+            raise RuntimeError(
+                f"Cannot downgrade migration 0002 to 0001: {null_count} part_issue row(s) "
+                "have NULL destination_location_id. Resolve or archive those rows before "
+                "restoring NOT NULL."
+            )
     op.alter_column(
         "part_issue",
         "destination_location_id",

@@ -77,7 +77,7 @@ Aligned with the confirmed single common `SHOP` stock location policy (no `TECHN
 
 ---
 
-## 6. Pending PostgreSQL 17 Verification
+## 6. Migration `0002` Downgrade Safety & PostgreSQL 17 Verification
 
-- Local automated unit, repository, service, concurrency, rollback, API, and Alembic offline SQL checks passed against SQLite (`PRAGMA foreign_keys=ON`).
-- **PostgreSQL 17 live verification is PENDING:** `alembic upgrade head` (applying `0001` → `0002`), `alembic downgrade 0001` + `alembic upgrade head`, `alembic check`, `RUN_DB_INTEGRATION_TESTS=1 pytest`, and live PostgreSQL `FOR UPDATE` / `pg_advisory_xact_lock(hashtextextended(...))` verification must run in GitHub Actions CI or a local Docker PostgreSQL 17 environment before merging PR #16.
+- **NULL-record downgrade safeguard:** Migration `0002` (`0002_make_part_issue_destination_location_nullable.py`) explicitly checks `SELECT COUNT(*) FROM part_issue WHERE destination_location_id IS NULL` before executing `ALTER TABLE ... SET NOT NULL`. If any single-SHOP issue rows with `NULL` `destination_location_id` exist, `alembic downgrade 0001` aborts cleanly with a `RuntimeError` so no data is silently lost and the schema is never left partially modified.
+- **PostgreSQL 17 verification:** Automated live PostgreSQL 17 migration, NULL-record downgrade, transaction rollback, `FOR UPDATE` / `pg_advisory_xact_lock(hashtextextended(...))` locking, and concurrency tests live in `backend/tests/test_part_issues_postgres_integration.py` and execute in GitHub Actions CI (`Backend and PostgreSQL 17`, `RUN_DB_INTEGRATION_TESTS=1`).
