@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
+from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob
 from app.repositories.service_job import ServiceJobRepository
 from app.schemas.service_job import ServiceJobCreate
@@ -40,6 +41,7 @@ class ServiceJobService:
         if job.target_completion_at and job.target_completion_at < job.received_at:
             job.target_completion_at = job.received_at
         self._jobs.add(job)
+        self._record(job, previous_status=None, user_id=created_by_user_id, at=job.received_at)
         self._session.commit()
         return job
 
@@ -60,4 +62,25 @@ class ServiceJobService:
         self._requests.get(request_id)
         return self._jobs.list_for_request(
             request_id, offset=(page - 1) * page_size, limit=page_size
+        )
+
+    def _record(
+        self,
+        job: ServiceJob,
+        *,
+        previous_status: str | None,
+        user_id: UUID,
+        at: datetime,
+        note: str | None = None,
+    ) -> None:
+        # The service is the only writer of history. A database trigger would add duplicates.
+        self._jobs.add_history(
+            JobStatusHistory(
+                job_id=job.job_id,
+                changed_by_user_id=user_id,
+                previous_status=previous_status,
+                new_status=job.current_status,
+                change_note=note,
+                changed_at=at,
+            )
         )
