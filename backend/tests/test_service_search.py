@@ -1,17 +1,20 @@
 """Request/job search and service history tests (M4-08). Database tests need PostgreSQL."""
 
 from collections.abc import Callable
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.engine import Engine
 
 from app.core.rbac import StaffRole
-from tests.conftest import sign_in
+from app.models.domain import technician, technician_assignment
+from tests.conftest import USER_ID, sign_in
 
 CUSTOMERS = "/api/v1/customers"
 REQUESTS = "/api/v1/service-requests"
+JOBS = "/api/v1/service-jobs"
 
 
 def post(client: TestClient, url: str, body: dict) -> dict:
@@ -60,6 +63,11 @@ def new_request(
         "reported_issue": "Not working",
     }
     return post(client, REQUESTS, body)
+
+
+def new_job(client: TestClient, request_id: str, job_type: str = "MOBILE_REPAIR") -> dict:
+    body = {"job_type": job_type, "service_mode": "IN_STORE"}
+    return post(client, f"{REQUESTS}/{request_id}/jobs", body)
 
 
 # --- Service requests ---
@@ -121,3 +129,89 @@ def test_request_date_range_is_inclusive(
     assert found(date_from="2026-02-01", date_to="2026-02-02") == [created[2], created[1]]
     assert found(date_to="2026-01-31") == [created[0]]
     assert found(date_from="2026-02-03") == []
+
+
+# --- Service jobs ---
+
+
+def test_only_authorized_staff_can_list_jobs(client: TestClient) -> None:
+    assert client.get(JOBS).status_code == 401
+    sign_in(client, StaffRole.TECHNICIAN)
+    assert client.get(JOBS).status_code == 403
+
+
+@pytest.mark.parametrize("query", ["current_status=DONE", "job_type=TV", "technician_id=1"])
+def test_job_filters_are_validated(staff: TestClient, query: str) -> None:
+    assert staff.get(f"{JOBS}?{query}").status_code == 422
+
+
+def test_job_search_and_filters(
+    manager: TestClient, intake: Callable[..., dict], engine: Engine
+) -> None:
+    first = intake("Alpha One", "0770000001", "SN-100")
+    second = intake("Beta Two", "0770000002", "SN-200")
+    job_a = new_job(manager, first["request_id"])
+    job_b = new_job(manager, second["request_id"], "OTHER")
+    a, b = job_a["job_id"], job_b["job_id"]
+    assert manager.patch(f"{JOBS}/{b}/status", json={"new_status": "APPROVED"}).status_code == 200
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE service_job SET received_at = '2026-01-15T12:00:00Z' WHERE job_id = :id"),
+            {"id": a},
+        )
+    sign_in(manager, StaffRole.FRONT_DESK)
+
+    def found(**params: object) -> list[str]:
+        return ids(manager, JOBS, "job_id", **params)
+
+    assert found() == [b, a]
+    assert found(search=job_a["job_number"].lower()) == [a]
+    assert found(search=second["request_number"]) == [b]
+    assert found(search="alpha") == [a]
+    assert found(search="0770000002") == [b]
+    assert found(search="sn-2") == [b]
+    assert found(search="nobody") == []
+    assert found(current_status="APPROVED") == [b]
+    assert found(job_type="OTHER") == [b]
+    assert found(date_from="2026-01-15", date_to="2026-01-15") == [a]
+    assert found(search="alpha", current_status="APPROVED") == []
+
+
+def test_job_list_filters_by_technician(
+    manager: TestClient, intake: Callable[..., dict], engine: Engine
+) -> None:
+    request_id = intake("Alpha One", "0770000001", "SN-100")["request_id"]
+    jobs = {status: new_job(manager, request_id)["job_id"] for status in ("ACTIVE", "COMPLETED")}
+    jobs["CANCELLED"] = new_job(manager, request_id)["job_id"]
+    new_job(manager, request_id)
+    try:
+        with engine.begin() as connection:
+            technician_id = connection.scalar(
+                insert(technician)
+                .values(user_id=USER_ID, employee_code="T-1", employment_status="ACTIVE")
+                .returning(technician.c.technician_id)
+            )
+            for status, job_id in jobs.items():
+                connection.execute(
+                    insert(technician_assignment).values(
+                        job_id=job_id,
+                        technician_id=technician_id,
+                        assigned_by_user_id=USER_ID,
+                        assignment_role="PRIMARY",
+                        assignment_status=status,
+                    )
+                )
+        found = ids(manager, JOBS, "job_id", technician_id=technician_id)
+        assert found == [jobs["COMPLETED"], jobs["ACTIVE"]]
+        assert ids(manager, JOBS, "job_id", technician_id=uuid4()) == []
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("TRUNCATE technician CASCADE"))
+
+
+def test_job_list_pagination(manager: TestClient, intake: Callable[..., dict]) -> None:
+    request_id = intake("Alpha One", "0770000001", "SN-100")["request_id"]
+    created = [new_job(manager, request_id)["job_id"] for _ in range(3)]
+    pages = [manager.get(JOBS, params={"page": n, "page_size": 2}).json() for n in (1, 2)]
+    assert (pages[0]["total"], pages[0]["total_pages"]) == (3, 2)
+    assert [item["job_id"] for page in pages for item in page["items"]] == created[::-1]

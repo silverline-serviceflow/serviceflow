@@ -1,13 +1,16 @@
 """Service job persistence and lookup queries."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.domain import technician, technician_assignment
 from app.models.job_status_history import JobStatusHistory
-from app.models.service_job import ServiceJob, job_number_seq
+from app.models.service_job import JobStatus, ServiceJob, job_number_seq
+from app.models.service_request import ServiceCategory, ServiceRequest
+from app.repositories.service_request import matches_request
 
 
 class ServiceJobRepository:
@@ -61,15 +64,54 @@ class ServiceJobRepository:
         )
         return list(entries), total or 0
 
-    def list_for_request(
-        self, request_id: UUID, *, offset: int, limit: int
+    def search(
+        self,
+        *,
+        query: str | None = None,
+        request_id: UUID | None = None,
+        technician_id: UUID | None = None,
+        status: JobStatus | None = None,
+        job_type: ServiceCategory | None = None,
+        received_from: datetime | None = None,
+        received_before: datetime | None = None,
+        offset: int,
+        limit: int,
     ) -> tuple[list[ServiceJob], int]:
-        """Return one page of a request's jobs, newest first, and their total count."""
-        condition = ServiceJob.request_id == request_id
-        total = self._session.scalar(select(func.count(ServiceJob.job_id)).where(condition))
+        """Return one page of matching jobs, newest first, and the total match count."""
+        conditions = []
+        if query:
+            requests = select(ServiceRequest.request_id).where(matches_request(query))
+            conditions.append(
+                or_(
+                    ServiceJob.job_number.icontains(query, autoescape=True),
+                    ServiceJob.request_id.in_(requests),
+                )
+            )
+        if request_id is not None:
+            conditions.append(ServiceJob.request_id == request_id)
+        if technician_id is not None:
+            # Finished assignments count, so a technician's past jobs stay findable.
+            conditions.append(
+                ServiceJob.job_id.in_(
+                    select(technician_assignment.c.job_id).where(
+                        technician_assignment.c.technician_id == technician_id,
+                        technician_assignment.c.assignment_status != "CANCELLED",
+                    )
+                )
+            )
+        if status is not None:
+            conditions.append(ServiceJob.current_status == status)
+        if job_type is not None:
+            conditions.append(ServiceJob.job_type == job_type)
+        if received_from is not None:
+            conditions.append(ServiceJob.received_at >= received_from)
+        if received_before is not None:
+            conditions.append(ServiceJob.received_at < received_before)
+
+        total = self._session.scalar(select(func.count(ServiceJob.job_id)).where(*conditions))
         jobs = self._session.scalars(
             select(ServiceJob)
-            .where(condition)
+            .where(*conditions)
             .order_by(ServiceJob.received_at.desc(), ServiceJob.job_id)
             .offset(offset)
             .limit(limit)
