@@ -215,3 +215,50 @@ def test_job_list_pagination(manager: TestClient, intake: Callable[..., dict]) -
     pages = [manager.get(JOBS, params={"page": n, "page_size": 2}).json() for n in (1, 2)]
     assert (pages[0]["total"], pages[0]["total_pages"]) == (3, 2)
     assert [item["job_id"] for page in pages for item in page["items"]] == created[::-1]
+
+
+# --- Service history ---
+
+
+@pytest.mark.parametrize("resource", ["customers", "devices"])
+def test_only_authorized_staff_can_read_history(client: TestClient, resource: str) -> None:
+    url = f"/api/v1/{resource}/{uuid4()}/service-history"
+    assert client.get(url).status_code == 401
+    sign_in(client, StaffRole.TECHNICIAN)
+    assert client.get(url).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("resource", "code"), [("customers", "CUSTOMER_NOT_FOUND"), ("devices", "DEVICE_NOT_FOUND")]
+)
+def test_unknown_history_owner_returns_404(manager: TestClient, resource: str, code: str) -> None:
+    response = manager.get(f"/api/v1/{resource}/{uuid4()}/service-history")
+    assert (response.status_code, response.json()["code"]) == (404, code)
+
+
+def test_customer_and_device_history(manager: TestClient, intake: Callable[..., dict]) -> None:
+    first = intake("Alpha One", "0770000001", "SN-100")
+    other = intake("Beta Two", "0770000002", "SN-200")
+    new_job(manager, other["request_id"])
+    without_device = new_request(manager, first["customer_id"], None)
+    jobs = [new_job(manager, first["request_id"]) for _ in range(2)]
+    sign_in(manager, StaffRole.FRONT_DESK)
+
+    customer = manager.get(f"{CUSTOMERS}/{first['customer_id']}/service-history").json()
+    assert customer["total"] == 2
+    assert customer["items"][0] == {"request": without_device, "jobs": []}
+    assert customer["items"][1]["request"] == first | {"request_status": "CONVERTED"}
+    assert customer["items"][1]["jobs"] == jobs[::-1]
+
+    device = manager.get(f"/api/v1/devices/{first['device_id']}/service-history").json()
+    assert device["total"] == 1
+    assert device["items"] == [customer["items"][1]]
+
+
+def test_history_pagination(manager: TestClient, intake: Callable[..., dict]) -> None:
+    first = intake("Alpha One", "0770000001", "SN-100")
+    url = f"{CUSTOMERS}/{first['customer_id']}/service-history"
+    latest = new_request(manager, first["customer_id"], first["device_id"])
+    pages = [manager.get(url, params={"page": n, "page_size": 1}).json() for n in (1, 2, 3)]
+    found = [entry["request"]["request_id"] for page in pages for entry in page["items"]]
+    assert found == [latest["request_id"], first["request_id"]]

@@ -64,6 +64,16 @@ class ServiceJobRepository:
         )
         return list(entries), total or 0
 
+    def list_for_requests(self, request_ids: list[UUID]) -> list[ServiceJob]:
+        """Return every job created from these requests, newest first."""
+        return list(
+            self._session.scalars(
+                select(ServiceJob)
+                .where(ServiceJob.request_id.in_(request_ids))
+                .order_by(ServiceJob.received_at.desc(), ServiceJob.job_id)
+            )
+        )
+
     def search(
         self,
         *,
