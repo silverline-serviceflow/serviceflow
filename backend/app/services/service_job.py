@@ -111,6 +111,13 @@ class ServiceJobService:
             raise NotFoundError("Service job not found.", code="SERVICE_JOB_NOT_FOUND")
         return job
 
+    def list_history(
+        self, job_id: UUID, *, page: int, page_size: int
+    ) -> tuple[list[JobStatusHistory], int]:
+        """List an existing job's status changes."""
+        self.get(job_id)
+        return self._jobs.list_history(job_id, offset=(page - 1) * page_size, limit=page_size)
+
     def list_for_request(
         self, request_id: UUID, *, page: int, page_size: int
     ) -> tuple[list[ServiceJob], int]:

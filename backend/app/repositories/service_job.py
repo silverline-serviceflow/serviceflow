@@ -44,6 +44,23 @@ class ServiceJobRepository:
         )
         return bool(self._session.scalar(select(exists().where(condition))))
 
+    def list_history(
+        self, job_id: UUID, *, offset: int, limit: int
+    ) -> tuple[list[JobStatusHistory], int]:
+        """Return one page of a job's status changes, newest first, and their total count."""
+        condition = JobStatusHistory.job_id == job_id
+        total = self._session.scalar(
+            select(func.count(JobStatusHistory.history_id)).where(condition)
+        )
+        entries = self._session.scalars(
+            select(JobStatusHistory)
+            .where(condition)
+            .order_by(JobStatusHistory.changed_at.desc(), JobStatusHistory.history_id)
+            .offset(offset)
+            .limit(limit)
+        )
+        return list(entries), total or 0
+
     def list_for_request(
         self, request_id: UUID, *, offset: int, limit: int
     ) -> tuple[list[ServiceJob], int]:
