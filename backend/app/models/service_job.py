@@ -28,7 +28,7 @@ class JobPriority(StrEnum):
 
 
 class JobStatus(StrEnum):
-    """Service job lifecycle. Transitions are implemented in M4-06."""
+    """Service job lifecycle. ServiceJobService defines the allowed transitions."""
 
     CREATED = "CREATED"
     AWAITING_CUSTOMER_APPROVAL = "AWAITING_CUSTOMER_APPROVAL"

@@ -45,6 +45,15 @@ class ServiceJobCreate(BaseModel):
     notes: Annotated[Annotated[SafeText, Field(max_length=2000)] | None, BlankToNone] = None
 
 
+class JobStatusUpdate(BaseModel):
+    """A job status change with an optional reason."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    new_status: JobStatus
+    change_note: Annotated[Annotated[SafeText, Field(max_length=1000)] | None, BlankToNone] = None
+
+
 class ServiceJobResponse(BaseModel):
     """Job card returned to authorized staff."""
 

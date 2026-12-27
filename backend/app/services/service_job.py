@@ -5,16 +5,36 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BusinessRuleError, ForbiddenError, NotFoundError
 from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob
 from app.repositories.service_job import ServiceJobRepository
-from app.schemas.service_job import ServiceJobCreate
+from app.schemas.service_job import JobStatusUpdate, ServiceJobCreate
 from app.services.service_request import ServiceRequestService
+
+# Proposed workflow from section 8.1 of the database design, plus CREATED to CANCELLED.
+# Completed jobs cannot be reopened (SD-009).
+_TRANSITIONS = {
+    JobStatus.CREATED: {
+        JobStatus.AWAITING_CUSTOMER_APPROVAL,
+        JobStatus.APPROVED,
+        JobStatus.CANCELLED,
+    },
+    JobStatus.AWAITING_CUSTOMER_APPROVAL: {JobStatus.APPROVED, JobStatus.CANCELLED},
+    JobStatus.APPROVED: {JobStatus.ASSIGNED, JobStatus.CANCELLED},
+    JobStatus.ASSIGNED: {JobStatus.IN_PROGRESS, JobStatus.CANCELLED},
+    JobStatus.IN_PROGRESS: {JobStatus.ON_HOLD, JobStatus.COMPLETED},
+    JobStatus.ON_HOLD: {JobStatus.IN_PROGRESS, JobStatus.CANCELLED},
+    JobStatus.COMPLETED: {JobStatus.CLOSED},
+    JobStatus.CANCELLED: set(),
+    JobStatus.CLOSED: set(),
+}
+# Technicians report progress on their own jobs. Managers approve, cancel and close.
+_TECHNICIAN_STATUSES = {JobStatus.IN_PROGRESS, JobStatus.ON_HOLD, JobStatus.COMPLETED}
 
 
 class ServiceJobService:
-    """Coordinates job card creation and lookup."""
+    """Coordinates job card creation, status changes and lookup."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -47,12 +67,48 @@ class ServiceJobService:
 
     def get(self, job_id: UUID) -> ServiceJob:
         """Return a job or raise a safe not-found error."""
-        job = self._jobs.get(job_id)
-        if job is None:
-            raise NotFoundError(
-                "Service job not found.",
-                code="SERVICE_JOB_NOT_FOUND",
+        return self._found(self._jobs.get(job_id))
+
+    def change_status(
+        self, job_id: UUID, data: JobStatusUpdate, user_id: UUID, *, assigned_only: bool
+    ) -> ServiceJob:
+        """Change a job's status and record who did it, in one transaction.
+
+        Set ``assigned_only`` for technicians, who may only report progress on their own jobs.
+        """
+        # The row lock makes simultaneous changes apply one at a time.
+        job = self._found(self._jobs.get_for_update(job_id))
+        if assigned_only:
+            self._check_technician(job, data.new_status, user_id)
+
+        previous_status = job.current_status
+        if data.new_status not in _TRANSITIONS[JobStatus(previous_status)]:
+            raise BusinessRuleError(
+                f"A job that is {previous_status} cannot become {data.new_status}.",
+                code="INVALID_JOB_STATUS",
             )
+        now = datetime.now(UTC)
+        job.current_status = data.new_status
+        if data.new_status == JobStatus.COMPLETED:
+            job.completed_at = now
+        self._record(
+            job, previous_status=previous_status, user_id=user_id, at=now, note=data.change_note
+        )
+        self._session.commit()
+        return job
+
+    def _check_technician(self, job: ServiceJob, new_status: JobStatus, user_id: UUID) -> None:
+        if not self._jobs.is_assigned_to(job.job_id, user_id):
+            raise ForbiddenError("This job is not assigned to you.", code="JOB_NOT_ASSIGNED")
+        if new_status not in _TECHNICIAN_STATUSES:
+            raise ForbiddenError(
+                f"Only a manager can change a job to {new_status}.", code="JOB_STATUS_NOT_PERMITTED"
+            )
+
+    @staticmethod
+    def _found(job: ServiceJob | None) -> ServiceJob:
+        if job is None:
+            raise NotFoundError("Service job not found.", code="SERVICE_JOB_NOT_FOUND")
         return job
 
     def list_for_request(
