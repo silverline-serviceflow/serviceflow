@@ -10,6 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 MAX_REQUEST_ITEMS = 100
 MAX_REQUEST_QUANTITY = Decimal("999999999.999")
 MAX_ITEM_NOTE_LENGTH = 500
+MAX_REVIEW_NOTE_LENGTH = 1000
+
+
+class PartRequestItemDecision(StrEnum):
+    """Manager review action for an individual requested part line."""
+
+    APPROVE = "APPROVE"
+    REJECT = "REJECT"
 
 
 class PartRequestStatus(StrEnum):
@@ -120,6 +128,8 @@ class PartRequestResponse(BaseModel):
     job_type: str
     job_status: str
     requested_by_technician_id: UUID
+    requested_by_technician_employee_code: str
+    requested_by_technician_name: str
     request_status: PartRequestStatus
     requested_at: datetime
     reviewed_by_user_id: UUID | None
@@ -158,3 +168,83 @@ class PartRequestStatusResponse(BaseModel):
     review_note: str | None
     item_count: int = Field(..., ge=0)
     item_statuses: list[PartRequestItemStatusSummary]
+
+
+class ReviewPartRequestItemInput(BaseModel):
+    """Single item-level approve or reject decision submitted by a Manager (M6-04)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_item_id: UUID
+    decision: PartRequestItemDecision
+    approved_quantity: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        le=MAX_REQUEST_QUANTITY,
+        max_digits=12,
+        decimal_places=3,
+    )
+
+    @field_validator("approved_quantity", mode="before")
+    @classmethod
+    def reject_boolean_quantity(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Approved quantity must be a valid decimal number.")
+        return value
+
+    @field_validator("approved_quantity")
+    @classmethod
+    def validate_approved_quantity_finite(cls, value: Decimal | None) -> Decimal | None:
+        if value is None:
+            return None
+        if not value.is_finite() or value < Decimal("0"):
+            raise ValueError("Approved quantity must be a finite non-negative decimal.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_decision_quantity_rules(self) -> "ReviewPartRequestItemInput":
+        if self.decision is PartRequestItemDecision.APPROVE:
+            if self.approved_quantity is None or self.approved_quantity <= Decimal("0"):
+                raise ValueError(
+                    "Approved quantity must be greater than zero when decision is APPROVE."
+                )
+        else:
+            if self.approved_quantity is not None and self.approved_quantity != Decimal("0"):
+                raise ValueError(
+                    "Approved quantity must be zero (or omitted) when decision is REJECT."
+                )
+            self.approved_quantity = Decimal("0.000")
+        return self
+
+
+class ReviewPartRequestRequest(BaseModel):
+    """Manager payload to approve, partially approve, or reject a pending parts request (M6-04)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ReviewPartRequestItemInput] = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_REQUEST_ITEMS,
+    )
+    review_note: str | None = Field(default=None, max_length=MAX_REVIEW_NOTE_LENGTH)
+
+    @field_validator("review_note")
+    @classmethod
+    def validate_review_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _reject_control_characters(value, "Review note")
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_unique_request_items(self) -> "ReviewPartRequestRequest":
+        seen_ids: set[UUID] = set()
+        for item in self.items:
+            if item.request_item_id in seen_ids:
+                raise ValueError(
+                    "Duplicate request_item_id entries are not allowed within the same review."
+                )
+            seen_ids.add(item.request_item_id)
+        return self

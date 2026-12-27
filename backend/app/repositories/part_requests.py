@@ -1,13 +1,15 @@
-"""SQLAlchemy Core repository for M6-03 parts requests and request line items."""
+"""SQLAlchemy Core repository for M6-03/M6-04 parts requests, items, and Manager reviews."""
 
+import threading
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, desc, func, insert, select
+from sqlalchemy import BigInteger, and_, cast, desc, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,10 +22,47 @@ from app.models.domain import (
     technician,
     technician_assignment,
 )
-from app.schemas.part_requests import PartRequestItemStatus, PartRequestStatus
+from app.models.security import AppUser
+from app.schemas.part_requests import (
+    PartRequestItemDecision,
+    PartRequestItemStatus,
+    PartRequestStatus,
+)
 
 _QTY_QUANTUM = Decimal("0.001")
 ELIGIBLE_JOB_STATUSES: frozenset[str] = frozenset({"ASSIGNED", "IN_PROGRESS", "ON_HOLD"})
+_SQLITE_LOCK_REGISTRY_GUARD = threading.Lock()
+_SQLITE_REVIEW_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_sqlite_lock(lock_key: str) -> threading.Lock:
+    with _SQLITE_LOCK_REGISTRY_GUARD:
+        lock = _SQLITE_REVIEW_LOCKS.get(lock_key)
+        if lock is None:
+            lock = threading.Lock()
+            _SQLITE_REVIEW_LOCKS[lock_key] = lock
+        return lock
+
+
+@contextmanager
+def _review_advisory_lock(db: Session, lock_key: str) -> Iterator[None]:
+    """Serialize concurrent reviews via 64-bit PG advisory xact lock (or local lock on SQLite)."""
+    bind = db.get_bind()
+    dialect_name = bind.dialect.name if bind is not None else None
+    if dialect_name == "postgresql":
+        db.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(lock_key, cast(0, BigInteger))))
+        )
+        yield
+        return
+
+    if dialect_name == "sqlite":
+        lock = _get_sqlite_lock(lock_key)
+        with lock:
+            yield
+        return
+
+    yield
 
 
 def _quantize_qty(value: Decimal | int | str) -> Decimal:
@@ -64,6 +103,15 @@ class PartRequestItemDraft:
 
 
 @dataclass(frozen=True, slots=True)
+class PartRequestItemDecisionDraft:
+    """Validated Manager item-level review decision passed from service to repository."""
+
+    request_item_id: uuid.UUID
+    decision: PartRequestItemDecision
+    approved_quantity: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class PartRequestItemRecord:
     """Read-only representation of a persisted part_request_item joined with part details."""
 
@@ -89,6 +137,8 @@ class PartRequestRecord:
     job_type: str
     job_status: str
     requested_by_technician_id: uuid.UUID
+    requested_by_technician_employee_code: str
+    requested_by_technician_name: str
     request_status: PartRequestStatus
     requested_at: datetime
     reviewed_by_user_id: uuid.UUID | None
@@ -125,6 +175,8 @@ def _to_request_record(
         job_type=row["job_type"],
         job_status=row["job_status"],
         requested_by_technician_id=row["requested_by_technician_id"],
+        requested_by_technician_employee_code=row["requested_by_technician_employee_code"],
+        requested_by_technician_name=row["requested_by_technician_name"],
         request_status=PartRequestStatus(row["request_status"]),
         requested_at=requested_at,
         reviewed_by_user_id=row["reviewed_by_user_id"],
@@ -206,12 +258,21 @@ class SqlAlchemyPartRequestRepository:
             service_job.c.job_type,
             service_job.c.current_status.label("job_status"),
             part_request.c.requested_by_technician_id,
+            technician.c.employee_code.label("requested_by_technician_employee_code"),
+            AppUser.full_name.label("requested_by_technician_name"),
             part_request.c.request_status,
             part_request.c.requested_at,
             part_request.c.reviewed_by_user_id,
             part_request.c.reviewed_at,
             part_request.c.review_note,
-        ).select_from(part_request.join(service_job, service_job.c.job_id == part_request.c.job_id))
+        ).select_from(
+            part_request.join(service_job, service_job.c.job_id == part_request.c.job_id)
+            .join(
+                technician,
+                technician.c.technician_id == part_request.c.requested_by_technician_id,
+            )
+            .join(AppUser, AppUser.user_id == technician.c.user_id)
+        )
 
     def create(
         self,
@@ -237,12 +298,17 @@ class SqlAlchemyPartRequestRepository:
         is_pg = self._is_postgresql()
         try:
             # 1. Lock and validate technician profile for the authenticated user
-            tech_stmt = select(
-                technician.c.technician_id,
-                technician.c.user_id,
-                technician.c.employee_code,
-                technician.c.employment_status,
-            ).where(technician.c.user_id == technician_user_id)
+            tech_stmt = (
+                select(
+                    technician.c.technician_id,
+                    technician.c.user_id,
+                    technician.c.employee_code,
+                    technician.c.employment_status,
+                    AppUser.full_name.label("technician_full_name"),
+                )
+                .select_from(technician.join(AppUser, AppUser.user_id == technician.c.user_id))
+                .where(technician.c.user_id == technician_user_id)
+            )
             if is_pg:
                 tech_stmt = tech_stmt.with_for_update(read=True)
             tech_row = self._db.execute(tech_stmt).mappings().one_or_none()
@@ -407,6 +473,8 @@ class SqlAlchemyPartRequestRepository:
                 job_type=job_row["job_type"],
                 job_status=job_status,
                 requested_by_technician_id=header_row["requested_by_technician_id"],
+                requested_by_technician_employee_code=tech_row["employee_code"],
+                requested_by_technician_name=tech_row["technician_full_name"],
                 request_status=PartRequestStatus(header_row["request_status"]),
                 requested_at=requested_at,
                 reviewed_by_user_id=header_row["reviewed_by_user_id"],
@@ -504,3 +572,309 @@ class SqlAlchemyPartRequestRepository:
             return None
         items_by_request = self._load_items_for_requests([part_request_id])
         return _to_request_record(header_row, items_by_request.get(part_request_id, ()))
+
+    def list_for_review(
+        self,
+        *,
+        request_status: PartRequestStatus | None = None,
+        job_id: uuid.UUID | None = None,
+        technician_id: uuid.UUID | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[PartRequestRecord], int]:
+        """Return paginated parts requests for Manager review (M6-04)."""
+        conditions = []
+        if request_status is not None:
+            conditions.append(part_request.c.request_status == request_status.value)
+        if job_id is not None:
+            conditions.append(part_request.c.job_id == job_id)
+        if technician_id is not None:
+            conditions.append(part_request.c.requested_by_technician_id == technician_id)
+
+        total_stmt = select(func.count()).select_from(part_request)
+        headers_stmt = self._request_header_select()
+        if conditions:
+            where_clause = and_(*conditions)
+            total_stmt = total_stmt.where(where_clause)
+            headers_stmt = headers_stmt.where(where_clause)
+
+        total = int(self._db.execute(total_stmt).scalar_one())
+        if total == 0:
+            return [], 0
+
+        offset = (page - 1) * page_size
+        headers_stmt = (
+            headers_stmt.order_by(
+                desc(part_request.c.requested_at),
+                desc(part_request.c.part_request_id),
+            )
+            .offset(offset)
+            .limit(page_size)
+        )
+        header_rows = self._db.execute(headers_stmt).mappings().all()
+        request_ids = [row["part_request_id"] for row in header_rows]
+        items_by_request = self._load_items_for_requests(request_ids)
+
+        records = [
+            _to_request_record(row, items_by_request.get(row["part_request_id"], ()))
+            for row in header_rows
+        ]
+        return records, total
+
+    def get_by_id(self, part_request_id: uuid.UUID) -> PartRequestRecord | None:
+        """Fetch any parts request by ID for Manager review (M6-04)."""
+        stmt = self._request_header_select().where(
+            part_request.c.part_request_id == part_request_id
+        )
+        header_row = self._db.execute(stmt).mappings().one_or_none()
+        if header_row is None:
+            return None
+        items_by_request = self._load_items_for_requests([part_request_id])
+        return _to_request_record(header_row, items_by_request.get(part_request_id, ()))
+
+    def review(
+        self,
+        *,
+        part_request_id: uuid.UUID,
+        reviewer_user_id: uuid.UUID,
+        decisions: Sequence[PartRequestItemDecisionDraft],
+        review_note: str | None = None,
+        audit_callback: Callable[[PartRequestRecord], None] | None = None,
+    ) -> PartRequestRecord:
+        """Atomically review a pending parts request with row-level locking and CAS guards.
+
+        Lock order (PostgreSQL):
+        64-bit advisory lock ``serviceflow:part_request:review:<id>`` ->
+        ``part_request (FOR UPDATE)`` -> ``part_request_item (FOR UPDATE, ordered by id)``.
+        Does not read or mutate ``stock_balance`` or ``stock_movement``.
+        """
+        if not decisions:
+            raise BusinessRuleError(
+                "At least one item decision is required to review a parts request.",
+                code="EMPTY_REVIEW_DECISIONS",
+            )
+
+        decision_map: dict[uuid.UUID, PartRequestItemDecisionDraft] = {}
+        for entry in decisions:
+            if entry.request_item_id in decision_map:
+                raise BusinessRuleError(
+                    "Duplicate request_item_id entries are not allowed within the same review.",
+                    code="DUPLICATE_REQUEST_ITEM_IN_REVIEW",
+                )
+            decision_map[entry.request_item_id] = entry
+
+        is_pg = self._is_postgresql()
+        lock_key = f"serviceflow:part_request:review:{part_request_id}"
+
+        try:
+            with _review_advisory_lock(self._db, lock_key):
+                # 1. Lock part_request header for update
+                req_stmt = select(
+                    part_request.c.part_request_id,
+                    part_request.c.requested_by_technician_id,
+                    part_request.c.request_status,
+                    part_request.c.reviewed_by_user_id,
+                    part_request.c.reviewed_at,
+                ).where(part_request.c.part_request_id == part_request_id)
+                if is_pg:
+                    req_stmt = req_stmt.with_for_update()
+                req_row = self._db.execute(req_stmt).mappings().one_or_none()
+                if req_row is None:
+                    raise NotFoundError(
+                        "Parts request not found.",
+                        code="PART_REQUEST_NOT_FOUND",
+                    )
+
+                # 2. Prevent duplicate or conflicting reviews (KAN-374)
+                if (
+                    req_row["request_status"] != PartRequestStatus.PENDING.value
+                    or req_row["reviewed_by_user_id"] is not None
+                    or req_row["reviewed_at"] is not None
+                ):
+                    raise ConflictError(
+                        "Parts request has already been reviewed or is no longer pending.",
+                        code="PART_REQUEST_ALREADY_REVIEWED",
+                    )
+
+                # 3. Enforce BR-030: a user cannot approve or review their own parts request
+                requester_user_id = self._db.execute(
+                    select(technician.c.user_id).where(
+                        technician.c.technician_id == req_row["requested_by_technician_id"]
+                    )
+                ).scalar_one()
+                if requester_user_id == reviewer_user_id:
+                    raise ForbiddenError(
+                        "You cannot review or approve your own parts request.",
+                        code="SELF_APPROVAL_FORBIDDEN",
+                    )
+
+                # 4. Lock all line items for this request in deterministic order
+                items_stmt = (
+                    select(
+                        part_request_item.c.request_item_id,
+                        part_request_item.c.requested_quantity,
+                        part_request_item.c.item_status,
+                    )
+                    .where(part_request_item.c.part_request_id == part_request_id)
+                    .order_by(part_request_item.c.request_item_id.asc())
+                )
+                if is_pg:
+                    items_stmt = items_stmt.with_for_update()
+                existing_items = self._db.execute(items_stmt).mappings().all()
+                if not existing_items:
+                    raise BusinessRuleError(
+                        "Parts request has no items to review.",
+                        code="EMPTY_PART_REQUEST_ITEMS",
+                    )
+
+                existing_by_id = {row["request_item_id"]: row for row in existing_items}
+                for row in existing_items:
+                    if row["item_status"] != PartRequestItemStatus.PENDING.value:
+                        raise ConflictError(
+                            "One or more request items have already been reviewed.",
+                            code="PART_REQUEST_ALREADY_REVIEWED",
+                        )
+
+                # 5. Validate membership and completeness of item decisions
+                unknown_ids = set(decision_map) - set(existing_by_id)
+                if unknown_ids:
+                    raise BusinessRuleError(
+                        "One or more request_item_id values do not belong to this parts request.",
+                        code="INVALID_REQUEST_ITEM_ID",
+                    )
+                missing_ids = set(existing_by_id) - set(decision_map)
+                if missing_ids:
+                    raise BusinessRuleError(
+                        "All items in the parts request must receive an approve/reject decision.",
+                        code="INCOMPLETE_REVIEW_DECISIONS",
+                    )
+
+                # 6. Validate each item's approved_quantity and derive item_status
+                resolved_updates: list[tuple[uuid.UUID, Decimal, PartRequestItemStatus]] = []
+                for item_id, existing_row in existing_by_id.items():
+                    decision_entry = decision_map[item_id]
+                    raw_qty = decision_entry.approved_quantity
+                    if (
+                        isinstance(raw_qty, bool)
+                        or not isinstance(raw_qty, Decimal)
+                        or not raw_qty.is_finite()
+                    ):
+                        raise BusinessRuleError(
+                            "Approved quantity must be a finite decimal.",
+                            code="INVALID_APPROVED_QUANTITY",
+                        )
+                    exponent = raw_qty.as_tuple().exponent
+                    if isinstance(exponent, int) and exponent < -3:
+                        raise BusinessRuleError(
+                            "Approved quantity supports at most 3 decimal places.",
+                            code="INVALID_APPROVED_QUANTITY",
+                        )
+                    requested_qty = _quantize_qty(existing_row["requested_quantity"])
+                    submitted_qty = _quantize_qty(raw_qty)
+
+                    if decision_entry.decision is PartRequestItemDecision.APPROVE:
+                        if submitted_qty <= Decimal("0"):
+                            raise BusinessRuleError(
+                                "Approved quantity must be greater than zero when approving.",
+                                code="INVALID_APPROVED_QUANTITY",
+                            )
+                        if submitted_qty > requested_qty:
+                            raise BusinessRuleError(
+                                "Approved quantity cannot exceed requested quantity.",
+                                code="APPROVED_QUANTITY_EXCEEDS_REQUESTED",
+                            )
+                        if submitted_qty == requested_qty:
+                            new_item_status = PartRequestItemStatus.APPROVED
+                        else:
+                            new_item_status = PartRequestItemStatus.PARTIALLY_APPROVED
+                        resolved_updates.append((item_id, submitted_qty, new_item_status))
+                    else:
+                        if submitted_qty != Decimal("0"):
+                            raise BusinessRuleError(
+                                "Approved quantity must be zero when rejecting an item.",
+                                code="INVALID_APPROVED_QUANTITY",
+                            )
+                        resolved_updates.append(
+                            (item_id, Decimal("0.000"), PartRequestItemStatus.REJECTED)
+                        )
+
+                # 7. Derive consistent header request_status from item decisions
+                item_statuses = [status_val for _, _, status_val in resolved_updates]
+                if all(st is PartRequestItemStatus.APPROVED for st in item_statuses):
+                    new_request_status = PartRequestStatus.APPROVED
+                elif all(st is PartRequestItemStatus.REJECTED for st in item_statuses):
+                    new_request_status = PartRequestStatus.REJECTED
+                else:
+                    new_request_status = PartRequestStatus.PARTIALLY_APPROVED
+
+                # 8. CAS update header & items atomically
+                reviewed_at = datetime.now(UTC)
+                header_update = self._db.execute(
+                    update(part_request)
+                    .where(
+                        and_(
+                            part_request.c.part_request_id == part_request_id,
+                            part_request.c.request_status == PartRequestStatus.PENDING.value,
+                            part_request.c.reviewed_by_user_id.is_(None),
+                        )
+                    )
+                    .values(
+                        request_status=new_request_status.value,
+                        reviewed_by_user_id=reviewer_user_id,
+                        reviewed_at=reviewed_at,
+                        review_note=review_note,
+                    )
+                )
+                if header_update.rowcount != 1:
+                    raise ConflictError(
+                        "Parts request has already been reviewed or is no longer pending.",
+                        code="PART_REQUEST_ALREADY_REVIEWED",
+                    )
+
+                for item_id, approved_qty, new_item_status in resolved_updates:
+                    item_update = self._db.execute(
+                        update(part_request_item)
+                        .where(
+                            and_(
+                                part_request_item.c.request_item_id == item_id,
+                                part_request_item.c.part_request_id == part_request_id,
+                                part_request_item.c.item_status
+                                == PartRequestItemStatus.PENDING.value,
+                            )
+                        )
+                        .values(
+                            approved_quantity=approved_qty,
+                            item_status=new_item_status.value,
+                        )
+                    )
+                    if item_update.rowcount != 1:
+                        raise ConflictError(
+                            "One or more request items have already been reviewed.",
+                            code="PART_REQUEST_ALREADY_REVIEWED",
+                        )
+
+                # 9. Reload updated snapshot inside the same transaction before commit
+                refreshed = self.get_by_id(part_request_id)
+                assert refreshed is not None
+
+                if audit_callback is not None:
+                    audit_callback(refreshed)
+
+                self._db.commit()
+                return refreshed
+        except IntegrityError as exc:
+            self._db.rollback()
+            constraint_name, error_message = _extract_integrity_details(exc)
+            lowered = f"{constraint_name or ''} {error_message}".lower()
+            if "approved_quantity" in lowered:
+                raise BusinessRuleError(
+                    "Approved quantity must be between zero and the requested quantity.",
+                    code="APPROVED_QUANTITY_EXCEEDS_REQUESTED",
+                ) from exc
+            raise ConflictError(
+                "Parts request review could not be saved due to a data integrity constraint.",
+                code="PART_REQUEST_REVIEW_INTEGRITY_ERROR",
+            ) from exc
+        except Exception:
+            self._db.rollback()
+            raise
