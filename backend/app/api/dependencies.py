@@ -35,6 +35,7 @@ from app.db.session import get_db_session
 from app.repositories.part_consumptions import SqlAlchemyPartConsumptionRepository
 from app.repositories.part_issues import SqlAlchemyPartIssueRepository
 from app.repositories.part_requests import SqlAlchemyPartRequestRepository
+from app.repositories.part_returns import SqlAlchemyPartReturnRepository
 from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
@@ -56,6 +57,7 @@ from app.services.dashboards import DashboardService, MockDashboardDataProvider
 from app.services.part_consumptions import PartConsumptionService
 from app.services.part_issues import PartIssueService
 from app.services.part_requests import PartRequestService
+from app.services.part_returns import PartReturnService
 from app.services.parts import PartsService
 from app.services.stock import StockBalanceService, StockLocationService
 from app.services.users import StaffUserAdminService
@@ -138,6 +140,17 @@ def get_part_consumption_repository(db: DbSessionDep) -> SqlAlchemyPartConsumpti
 PartConsumptionRepoDep = Annotated[
     SqlAlchemyPartConsumptionRepository,
     Depends(get_part_consumption_repository),
+]
+
+
+def get_part_return_repository(db: DbSessionDep) -> SqlAlchemyPartReturnRepository:
+    """Return the SQLAlchemy parts return repository bound to the request session."""
+    return SqlAlchemyPartReturnRepository(db)
+
+
+PartReturnRepoDep = Annotated[
+    SqlAlchemyPartReturnRepository,
+    Depends(get_part_return_repository),
 ]
 
 
@@ -319,6 +332,23 @@ PartConsumptionServiceDep = Annotated[
 ]
 
 
+def get_part_return_service(
+    return_repo: PartReturnRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartReturnService:
+    """Construct the PartReturnService for the current request."""
+    return PartReturnService(
+        return_repo=return_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartReturnServiceDep = Annotated[
+    PartReturnService,
+    Depends(get_part_return_service),
+]
+
+
 def get_dashboard_service() -> DashboardService:
     """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
     return DashboardService(provider=MockDashboardDataProvider())
@@ -459,6 +489,10 @@ PartsConsumptionViewerDep = Annotated[
 PartsReturnRecorderDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_RETURN_RECORD)),
+]
+PartsReturnViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_RETURN_VIEW)),
 ]
 StockAdjusterDep = Annotated[
     StaffUserRecord,

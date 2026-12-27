@@ -8,6 +8,7 @@ from app.api.v1.endpoints.dashboards import router as dashboards_router
 from app.api.v1.endpoints.part_consumptions import router as part_consumptions_router
 from app.api.v1.endpoints.part_issues import router as part_issues_router
 from app.api.v1.endpoints.part_requests import router as part_requests_router
+from app.api.v1.endpoints.part_returns import router as part_returns_router
 from app.api.v1.endpoints.parts import router as parts_router
 from app.api.v1.endpoints.stock_balances import (
     adjustments_router as stock_adjustments_router,
@@ -28,6 +29,7 @@ api_router.include_router(parts_router)
 api_router.include_router(part_requests_router)
 api_router.include_router(part_issues_router)
 api_router.include_router(part_consumptions_router)
+api_router.include_router(part_returns_router)
 api_router.include_router(stock_locations_router)
 api_router.include_router(stock_balances_router)
 api_router.include_router(stock_adjustments_router)
