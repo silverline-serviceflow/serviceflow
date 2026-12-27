@@ -24,6 +24,12 @@ class ServiceRequestRepository:
     def get(self, request_id: UUID) -> ServiceRequest | None:
         return self._session.get(ServiceRequest, request_id)
 
+    def get_for_update(self, request_id: UUID) -> ServiceRequest | None:
+        """Load the latest row and lock it until the transaction ends."""
+        return self._session.get(
+            ServiceRequest, request_id, with_for_update=True, populate_existing=True
+        )
+
     def search(
         self,
         *,

@@ -1,7 +1,7 @@
 """Service request schemas."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +25,16 @@ class ServiceRequestCreate(BaseModel):
     service_address: Annotated[Annotated[SafeText, Field(max_length=500)] | None, BlankToNone] = (
         None
     )
+
+
+class ServiceRequestReview(BaseModel):
+    """A manager's review decision. Requests become CONVERTED only by creating a job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_status: Literal[
+        RequestStatus.UNDER_REVIEW, RequestStatus.REJECTED, RequestStatus.CANCELLED
+    ]
 
 
 class ServiceRequestStatusResponse(BaseModel):
