@@ -39,7 +39,29 @@ All endpoints live under `/api/v1/part-consumptions` and reuse existing RBAC per
 
 ---
 
-## 4. Validation & Error Responses
+## 4. Request & Response Behavior
+
+### `POST /api/v1/part-consumptions` Request Body (`ConfigDict(extra="forbid")`)
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `issue_item_id` | `UUID` | Yes | Must reference an existing `part_issue_item` issued to the authenticated technician. |
+| `consumed_quantity` | `Decimal` | Yes | Strictly `> 0`, `<= 999999999.999`, max 3 decimal places (`NUMERIC(12,3)`), finite, non-boolean. |
+| `job_id` | `UUID \| null` | No | Optional cross-check against `part_request.job_id` (`422 ISSUE_ITEM_JOB_MISMATCH` on mismatch). |
+| `notes` | `string \| null` | No | Max 500 characters; trimmed; rejects ASCII control chars and reserved `[REF:` prefix. |
+| `reference_code` | `string \| null` | No | 1–100 characters; normalized uppercase; rejects `[`, `]`, and control chars; provides retry idempotency per `issue_item_id`. |
+
+### `PartConsumptionResponse` (`POST` `201`, `GET /{consumption_id}` `200`, `GET` list item)
+
+Returns `consumption_id`, `issue_item_id`, `part_issue_id`, `part_request_id`, `job_id`, `job_number`, `job_status`, `part_id`, `sku`, `part_name`, `unit_of_measure`, `consumed_by_technician_id`, `consumed_by_technician_employee_code`, `consumed_by_technician_name`, `recorded_by_user_id`, `consumed_quantity`, `issued_quantity`, `total_consumed_quantity`, `total_returned_quantity`, `outstanding_quantity`, `movement_id`, `consumed_at` (UTC), and `notes`.
+
+### `IssueItemOutstandingResponse` (`GET /issue-items/{issue_item_id}/outstanding` `200`)
+
+Returns `issue_item_id`, `part_issue_id`, `part_request_id`, `job_id`, `job_number`, `job_status`, `part_id`, `sku`, `part_name`, `unit_of_measure`, `issued_to_technician_id`, `issued_to_technician_employee_code`, `issued_to_technician_name`, `issued_quantity`, `total_consumed_quantity`, `total_returned_quantity`, `outstanding_quantity`, and `consumption_count`.
+
+---
+
+## 5. Validation & Error Responses
 
 - Quantities use `Decimal` `NUMERIC(12,3)` (`> 0`, `<= 999999999.999`, at most 3 decimal places, no booleans/NaN/Infinity, no silent rounding).
 - Service job must be in an eligible active work status (`ASSIGNED`, `IN_PROGRESS`, or `ON_HOLD`); optional `job_id` in request payload is cross-checked against `part_request.job_id`.

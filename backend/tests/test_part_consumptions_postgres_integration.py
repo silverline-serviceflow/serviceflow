@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.api.dependencies import (
     get_failed_login_tracker_dep,
@@ -36,6 +37,8 @@ from app.models.domain import (
     part_issue_item,
     part_request,
     part_request_item,
+    part_return,
+    part_return_item,
     service_job,
     service_request,
     stock_balance,
@@ -266,6 +269,7 @@ def _isolated_pg17_m606_env(
             "job_id": job_id,
             "part_id": part_id,
             "shop_id": shop_id,
+            "part_issue_id": issued.part_issue_id,
             "issue_item_id": issue_item_id,
         }
     finally:
@@ -302,6 +306,11 @@ def _isolated_pg17_m606_env(
                 cleanup.execute(delete(stock_movement).where(stock_movement.c.part_id == part_id))
             if issue_item_ids:
                 cleanup.execute(
+                    delete(part_return_item).where(
+                        part_return_item.c.issue_item_id.in_(issue_item_ids)
+                    )
+                )
+                cleanup.execute(
                     delete(part_consumption).where(
                         part_consumption.c.issue_item_id.in_(issue_item_ids)
                     )
@@ -312,6 +321,9 @@ def _isolated_pg17_m606_env(
                     )
                 )
             if issue_ids:
+                cleanup.execute(
+                    delete(part_return).where(part_return.c.part_issue_id.in_(issue_ids))
+                )
                 cleanup.execute(delete(part_issue).where(part_issue.c.part_issue_id.in_(issue_ids)))
             if req_ids:
                 cleanup.execute(
@@ -504,3 +516,97 @@ def test_postgres17_m606_concurrent_consumption_locking() -> None:
             ).scalar_one()
         assert total_consumed == Decimal("5.000")
         assert mv_count == 2
+
+
+def test_postgres17_m606_br019_with_returns_check_constraint_and_duplicate_ref_race() -> None:
+    """Verify PG 17 BR-019 return subtraction, CHECK > 0 constraint, and duplicate ref_code race."""
+    with _isolated_pg17_m606_env(issued_qty=Decimal("5.000")) as env:
+        factory = get_session_factory()
+        with factory() as session:
+            # 1. Direct DB CHECK constraint rejects non-positive consumed_quantity
+            with pytest.raises(IntegrityError):
+                session.execute(
+                    insert(part_consumption).values(
+                        consumption_id=uuid.uuid4(),
+                        issue_item_id=env["issue_item_id"],
+                        consumed_by_technician_id=env["tech_id"],
+                        recorded_by_user_id=env["tech_user"].user_id,  # type: ignore[attr-defined]
+                        consumed_quantity=Decimal("0.000"),
+                        consumed_at=datetime.now(UTC),
+                    )
+                )
+                session.flush()
+            session.rollback()
+
+            # 2. Seed a 2.000 return item and verify BR-019 caps consumption at 3.000
+            ret_id = uuid.uuid4()
+            session.execute(
+                insert(part_return).values(
+                    part_return_id=ret_id,
+                    part_issue_id=env["part_issue_id"],
+                    returned_by_technician_id=env["tech_id"],
+                    received_by_user_id=env["manager"].user_id,  # type: ignore[attr-defined]
+                    returned_at=datetime.now(UTC),
+                )
+            )
+            session.execute(
+                insert(part_return_item).values(
+                    return_item_id=uuid.uuid4(),
+                    part_return_id=ret_id,
+                    issue_item_id=env["issue_item_id"],
+                    returned_quantity=Decimal("2.000"),
+                    item_condition="GOOD",
+                )
+            )
+            session.commit()
+
+            svc = PartConsumptionService(SqlAlchemyPartConsumptionRepository(session))
+            summary = svc.get_issue_item_outstanding(
+                actor=env["tech_user"],  # type: ignore[arg-type]
+                issue_item_id=env["issue_item_id"],  # type: ignore[arg-type]
+            )
+            assert summary.issued_quantity == Decimal("5.000")
+            assert summary.total_returned_quantity == Decimal("2.000")
+            assert summary.outstanding_quantity == Decimal("3.000")
+
+            with pytest.raises(BusinessRuleError) as exc_exceed:
+                svc.record_consumption(
+                    actor=env["tech_user"],  # type: ignore[arg-type]
+                    issue_item_id=env["issue_item_id"],  # type: ignore[arg-type]
+                    consumed_quantity=Decimal("3.001"),
+                )
+            assert exc_exceed.value.code == "CONSUMED_QUANTITY_EXCEEDS_OUTSTANDING"
+
+        # 3. Two concurrent PG 17 requests with same reference_code -> [201, 409]
+        def _consume_with_ref() -> str:
+            with factory() as worker_session:
+                worker_svc = PartConsumptionService(
+                    SqlAlchemyPartConsumptionRepository(worker_session)
+                )
+                try:
+                    worker_svc.record_consumption(
+                        actor=env["tech_user"],  # type: ignore[arg-type]
+                        issue_item_id=env["issue_item_id"],  # type: ignore[arg-type]
+                        consumed_quantity=Decimal("1.500"),
+                        reference_code="PG-RACE-REF-01",
+                    )
+                    return "OK"
+                except ConflictError as exc:
+                    return exc.code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_consume_with_ref)
+            f2 = pool.submit(_consume_with_ref)
+            outcomes = sorted([f1.result(), f2.result()])
+        assert outcomes == ["DUPLICATE_PART_CONSUMPTION", "OK"]
+
+        with factory() as verify:
+            final_summary = PartConsumptionService(
+                SqlAlchemyPartConsumptionRepository(verify)
+            ).get_issue_item_outstanding(
+                actor=env["manager"],  # type: ignore[arg-type]
+                issue_item_id=env["issue_item_id"],  # type: ignore[arg-type]
+            )
+            assert final_summary.total_consumed_quantity == Decimal("1.500")
+            assert final_summary.total_returned_quantity == Decimal("2.000")
+            assert final_summary.outstanding_quantity == Decimal("1.500")

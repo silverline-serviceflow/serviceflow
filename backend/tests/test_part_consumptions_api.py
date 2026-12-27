@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, insert, select
+from sqlalchemy import create_engine, event, func, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -545,6 +545,266 @@ def test_rbac_idor_and_validation_matrix(
         json={**sample, "consumed_by_technician_id": str(seeded_env["tech2_id"])},
     )
     assert r_forged.status_code == 422
+
+    # Invalid notes ([REF: prefix, control chars) and invalid reference_code -> 422
+    for bad_payload in (
+        {**sample, "notes": "[REF:FORGED] note"},
+        {**sample, "notes": "bad\x00note"},
+        {**sample, "reference_code": "   "},
+        {**sample, "reference_code": "BAD[REF]"},
+    ):
+        r_invalid = consumption_client.post(
+            "/api/v1/part-consumptions",
+            headers=tech1_h,
+            json=bad_payload,
+        )
+        assert r_invalid.status_code == 422
+
+    # Cross-technician technician_id query filter -> 403 CROSS_TECHNICIAN_ACCESS_FORBIDDEN
+    cross_filter = consumption_client.get(
+        f"/api/v1/part-consumptions?technician_id={seeded_env['tech1_id']}",
+        headers=tech2_h,
+    )
+    assert cross_filter.status_code == 403
+    assert cross_filter.json()["code"] == "CROSS_TECHNICIAN_ACCESS_FORBIDDEN"
+
+    # Missing issue_item_id and missing consumption_id -> 404
+    missing_id = uuid.uuid4()
+    r_missing_post = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={"issue_item_id": str(missing_id), "consumed_quantity": "1.000"},
+    )
+    assert r_missing_post.status_code == 404
+    assert r_missing_post.json()["code"] == "ISSUE_ITEM_NOT_FOUND"
+
+    r_missing_out = consumption_client.get(
+        f"/api/v1/part-consumptions/issue-items/{missing_id}/outstanding",
+        headers=tech1_h,
+    )
+    assert r_missing_out.status_code == 404
+    assert r_missing_out.json()["code"] == "ISSUE_ITEM_NOT_FOUND"
+
+    r_missing_det = consumption_client.get(
+        f"/api/v1/part-consumptions/{missing_id}",
+        headers=tech1_h,
+    )
+    assert r_missing_det.status_code == 404
+    assert r_missing_det.json()["code"] == "PART_CONSUMPTION_NOT_FOUND"
+
+
+def test_api_business_errors_filters_pagination_and_dual_role(
+    consumption_client: TestClient,
+    sqlite_session_factory: sessionmaker[Session],
+    seeded_env: dict[str, object],
+) -> None:
+    """Verify API error codes (409/422), list filters, pagination, and MANAGER+TECHNICIAN role."""
+    issued1 = _issue_line_via_api(
+        consumption_client, seeded_env, tech_username="tech1.user", job_key="job1_id", qty="4.000"
+    )
+    issued2 = _issue_line_via_api(
+        consumption_client, seeded_env, tech_username="tech2.user", job_key="job2_id", qty="3.000"
+    )
+    issue_item_1 = issued1["issue_item_id"]
+    issue_item_2 = issued2["issue_item_id"]
+    tech1_h = _login_headers(consumption_client, "tech1.user")
+    tech2_h = _login_headers(consumption_client, "tech2.user")
+    mgr_h = _login_headers(consumption_client, "manager.user")
+
+    # Mismatched job_id -> 422 ISSUE_ITEM_JOB_MISMATCH
+    r_mismatch = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={
+            "issue_item_id": issue_item_1,
+            "consumed_quantity": "1.000",
+            "job_id": str(seeded_env["job2_id"]),
+        },
+    )
+    assert r_mismatch.status_code == 422
+    assert r_mismatch.json()["code"] == "ISSUE_ITEM_JOB_MISMATCH"
+
+    # Over-consumption -> 422 CONSUMED_QUANTITY_EXCEEDS_OUTSTANDING
+    r_over = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={"issue_item_id": issue_item_1, "consumed_quantity": "4.001"},
+    )
+    assert r_over.status_code == 422
+    assert r_over.json()["code"] == "CONSUMED_QUANTITY_EXCEEDS_OUTSTANDING"
+
+    # Record consumption with reference_code, then duplicate -> 409 DUPLICATE_PART_CONSUMPTION
+    c1 = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={
+            "issue_item_id": issue_item_1,
+            "consumed_quantity": "1.500",
+            "reference_code": "API-DUP-01",
+        },
+    )
+    assert c1.status_code == 201
+    part_issue_1 = c1.json()["part_issue_id"]
+
+    r_dup = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={
+            "issue_item_id": issue_item_1,
+            "consumed_quantity": "1.000",
+            "reference_code": "api-dup-01",
+        },
+    )
+    assert r_dup.status_code == 409
+    assert r_dup.json()["code"] == "DUPLICATE_PART_CONSUMPTION"
+
+    # Exhaust remaining 2.500, then retry -> 409 NO_OUTSTANDING_QUANTITY
+    c2 = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={"issue_item_id": issue_item_1, "consumed_quantity": "2.500"},
+    )
+    assert c2.status_code == 201
+    assert c2.json()["outstanding_quantity"] == "0.000"
+
+    r_exhausted = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech1_h,
+        json={"issue_item_id": issue_item_1, "consumed_quantity": "0.500"},
+    )
+    assert r_exhausted.status_code == 409
+    assert r_exhausted.json()["code"] == "NO_OUTSTANDING_QUANTITY"
+
+    # Tech2 consumes 1.000 on job2
+    c3 = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech2_h,
+        json={"issue_item_id": issue_item_2, "consumed_quantity": "1.000"},
+    )
+    assert c3.status_code == 201
+
+    # Manager filters by part_issue_id, job_id, technician_id, and pagination
+    by_issue = consumption_client.get(
+        f"/api/v1/part-consumptions?part_issue_id={part_issue_1}",
+        headers=mgr_h,
+    )
+    assert by_issue.status_code == 200
+    assert by_issue.json()["total"] == 2
+
+    by_job = consumption_client.get(
+        f"/api/v1/part-consumptions?job_id={seeded_env['job2_id']}",
+        headers=mgr_h,
+    )
+    assert by_job.status_code == 200
+    assert by_job.json()["total"] == 1
+    assert by_job.json()["items"][0]["consumption_id"] == c3.json()["consumption_id"]
+
+    by_tech = consumption_client.get(
+        f"/api/v1/part-consumptions?technician_id={seeded_env['tech1_id']}&page=1&page_size=1",
+        headers=mgr_h,
+    )
+    assert by_tech.status_code == 200
+    assert by_tech.json()["total"] == 2
+    assert len(by_tech.json()["items"]) == 1
+
+    # Ineligible job status (COMPLETED) -> 422 JOB_NOT_ELIGIBLE_FOR_CONSUMPTION
+    with sqlite_session_factory() as session:
+        session.execute(
+            update(service_job)
+            .where(service_job.c.job_id == seeded_env["job2_id"])
+            .values(current_status="COMPLETED")
+        )
+        session.commit()
+    r_completed = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech2_h,
+        json={"issue_item_id": issue_item_2, "consumed_quantity": "1.000"},
+    )
+    assert r_completed.status_code == 422
+    assert r_completed.json()["code"] == "JOB_NOT_ELIGIBLE_FOR_CONSUMPTION"
+
+    # Dual-role MANAGER + TECHNICIAN user can view all records AND record own consumption
+    with sqlite_session_factory() as session:
+        user_repo = SqlAlchemyStaffUserRepository(session)
+        dual_user = user_repo.create(
+            full_name="Dual Role Lead",
+            email="dual@silverline.example.com",
+            username="dual.user",
+            password_hash=hash_password(TEST_STAFF_PASSWORD),
+            phone="+94770000609",
+            roles=[StaffRole.MANAGER, StaffRole.TECHNICIAN],
+            is_active=True,
+        )
+        dual_tech_id = uuid.uuid4()
+        session.execute(
+            insert(technician).values(
+                technician_id=dual_tech_id,
+                user_id=dual_user.user_id,
+                employee_code="TECH-799",
+                employment_status="ACTIVE",
+            )
+        )
+        session.execute(
+            update(service_job)
+            .where(service_job.c.job_id == seeded_env["job2_id"])
+            .values(current_status="IN_PROGRESS")
+        )
+        session.execute(
+            insert(technician_assignment).values(
+                assignment_id=uuid.uuid4(),
+                job_id=seeded_env["job2_id"],
+                technician_id=dual_tech_id,
+                assigned_by_user_id=seeded_env["manager"].user_id,  # type: ignore[attr-defined]
+                assignment_role="ASSISTANT",
+                assignment_status="ACTIVE",
+                assigned_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+
+    dual_issued = _issue_line_via_api(
+        consumption_client, seeded_env, tech_username="dual.user", job_key="job2_id", qty="2.000"
+    )
+    dual_h = _login_headers(consumption_client, "dual.user")
+    dual_c = consumption_client.post(
+        "/api/v1/part-consumptions",
+        headers=dual_h,
+        json={"issue_item_id": dual_issued["issue_item_id"], "consumed_quantity": "1.000"},
+    )
+    assert dual_c.status_code == 201
+
+    dual_list = consumption_client.get("/api/v1/part-consumptions", headers=dual_h)
+    assert dual_list.status_code == 200
+    assert dual_list.json()["total"] == 4  # Org-wide view via MANAGER union permission
+
+
+def test_concurrent_duplicate_reference_code_prevents_double_submission(tmp_path: Path) -> None:
+    """Two concurrent submissions with identical reference_code: strictly one 201 and one 409."""
+    with _file_sqlite_env(tmp_path) as (client, factory, env):
+        issued_item = _issue_line_via_api(client, env, qty="5.000")
+        issue_item_id = issued_item["issue_item_id"]
+        tech_h = _login_headers(client, "tech1.user")
+        payload = {
+            "issue_item_id": issue_item_id,
+            "consumed_quantity": "1.500",
+            "reference_code": "RACE-REF-01",
+        }
+
+        def _consume():
+            return client.post("/api/v1/part-consumptions", headers=tech_h, json=payload)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_consume)
+            f2 = pool.submit(_consume)
+            r1, r2 = f1.result(), f2.result()
+
+        assert sorted([r1.status_code, r2.status_code]) == [201, 409]
+        loser = r1 if r1.status_code == 409 else r2
+        assert loser.json()["code"] == "DUPLICATE_PART_CONSUMPTION"
+
+        with factory() as session:
+            count = session.execute(select(func.count()).select_from(part_consumption)).scalar_one()
+        assert count == 1
 
 
 def test_concurrent_consumption_prevents_over_consumption(tmp_path: Path) -> None:
