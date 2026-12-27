@@ -32,6 +32,7 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.part_requests import SqlAlchemyPartRequestRepository
 from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
@@ -50,6 +51,7 @@ from app.repositories.stock import (
 )
 from app.services.auth import AuthService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.part_requests import PartRequestService
 from app.services.parts import PartsService
 from app.services.stock import StockBalanceService, StockLocationService
 from app.services.users import StaffUserAdminService
@@ -99,6 +101,17 @@ def get_stock_balance_repository(db: DbSessionDep) -> SqlAlchemyStockBalanceRepo
 StockBalanceRepoDep = Annotated[
     SqlAlchemyStockBalanceRepository,
     Depends(get_stock_balance_repository),
+]
+
+
+def get_part_request_repository(db: DbSessionDep) -> SqlAlchemyPartRequestRepository:
+    """Return the SQLAlchemy parts request repository bound to the request session."""
+    return SqlAlchemyPartRequestRepository(db)
+
+
+PartRequestRepoDep = Annotated[
+    SqlAlchemyPartRequestRepository,
+    Depends(get_part_request_repository),
 ]
 
 
@@ -229,6 +242,23 @@ StockBalanceServiceDep = Annotated[
 ]
 
 
+def get_part_request_service(
+    request_repo: PartRequestRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartRequestService:
+    """Construct the PartRequestService for the current request."""
+    return PartRequestService(
+        request_repo=request_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartRequestServiceDep = Annotated[
+    PartRequestService,
+    Depends(get_part_request_service),
+]
+
+
 def get_dashboard_service() -> DashboardService:
     """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
     return DashboardService(provider=MockDashboardDataProvider())
@@ -332,6 +362,27 @@ DiagnosisRecorderDep = Annotated[
 PartsRequesterDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_REQUEST_CREATE)),
+]
+
+
+def require_technician_parts_requester(current_user: CurrentUserDep) -> StaffUserRecord:
+    """Require an active TECHNICIAN holding PARTS_REQUEST_CREATE for M6-03 endpoints."""
+    if not has_any_role(current_user.roles, (StaffRole.TECHNICIAN,)):
+        raise ForbiddenError(
+            "Only authorized technicians can create or view their own parts requests.",
+            code="INSUFFICIENT_ROLE",
+        )
+    if not has_all_permissions(current_user.roles, (Permission.PARTS_REQUEST_CREATE,)):
+        raise ForbiddenError(
+            "You do not have permission to perform this action.",
+            code="INSUFFICIENT_PERMISSIONS",
+        )
+    return current_user
+
+
+TechnicianPartsRequesterDep = Annotated[
+    StaffUserRecord,
+    Depends(require_technician_parts_requester),
 ]
 PartsConsumptionRecorderDep = Annotated[
     StaffUserRecord,
