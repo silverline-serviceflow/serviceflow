@@ -10,6 +10,7 @@ from app.api.dependencies import (
     get_failed_login_tracker_dep,
     get_login_rate_limiter_dep,
     get_role_repository,
+    get_skill_repository,
     get_staff_user_repository,
     get_technician_repository,
     get_token_revocation_store_dep,
@@ -23,6 +24,7 @@ from app.core.security import (
     hash_password,
 )
 from app.main import create_application
+from app.repositories.skills import InMemorySkillRepository
 from app.repositories.staff_users import (
     InMemoryAuditLogRepository,
     InMemoryRoleRepository,
@@ -75,6 +77,12 @@ def technician_repo(
 ) -> InMemoryTechnicianRepository:
     """Isolated in-memory technician repository linked to the test staff user store."""
     return InMemoryTechnicianRepository(user_repo=staff_user_repo)
+
+
+@pytest.fixture()
+def skill_repo(technician_repo: InMemoryTechnicianRepository) -> InMemorySkillRepository:
+    """Isolated in-memory skill repository linked to the test technician store."""
+    return InMemorySkillRepository(technician_repo=technician_repo)
 
 
 @pytest.fixture()
@@ -148,6 +156,7 @@ def client(
     role_repo: InMemoryRoleRepository,
     audit_log_repo: InMemoryAuditLogRepository,
     technician_repo: InMemoryTechnicianRepository,
+    skill_repo: InMemorySkillRepository,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -159,6 +168,7 @@ def client(
     app.dependency_overrides[get_role_repository] = lambda: role_repo
     app.dependency_overrides[get_audit_log_repository] = lambda: audit_log_repo
     app.dependency_overrides[get_technician_repository] = lambda: technician_repo
+    app.dependency_overrides[get_skill_repository] = lambda: skill_repo
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
