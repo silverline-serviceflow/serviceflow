@@ -43,8 +43,13 @@ from app.repositories.staff_users import (
     StaffUserRecord,
     StaffUserRepository,
 )
+from app.repositories.technicians import (
+    SqlAlchemyTechnicianRepository,
+    TechnicianRepository,
+)
 from app.services.auth import AuthService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -72,6 +77,11 @@ def get_audit_log_repository(db: DbSessionDep) -> AuditLogRepository:
     return SqlAlchemyAuditLogRepository(db)
 
 
+def get_technician_repository(db: DbSessionDep) -> TechnicianRepository:
+    """Return the PostgreSQL SQLAlchemy technician repository bound to the request session."""
+    return SqlAlchemyTechnicianRepository(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -94,6 +104,7 @@ def get_failed_login_tracker_dep(settings: SettingsDep) -> FailedLoginTracker:
 StaffUserRepoDep = Annotated[StaffUserRepository, Depends(get_staff_user_repository)]
 RoleRepoDep = Annotated[RoleRepository, Depends(get_role_repository)]
 AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository)]
+TechnicianRepoDep = Annotated[TechnicianRepository, Depends(get_technician_repository)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -135,6 +146,22 @@ def get_staff_user_admin_service(
 
 
 StaffUserAdminServiceDep = Annotated[StaffUserAdminService, Depends(get_staff_user_admin_service)]
+
+
+def get_technician_service(
+    technician_repo: TechnicianRepoDep,
+    user_repo: StaffUserRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> TechnicianService:
+    """Construct the request-scoped TechnicianService."""
+    return TechnicianService(
+        technician_repo=technician_repo,
+        user_repo=user_repo,
+        audit_repo=audit_repo,
+    )
+
+
+TechnicianServiceDep = Annotated[TechnicianService, Depends(get_technician_service)]
 
 
 def get_dashboard_service() -> DashboardService:

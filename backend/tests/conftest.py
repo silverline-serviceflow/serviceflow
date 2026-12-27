@@ -11,6 +11,7 @@ from app.api.dependencies import (
     get_login_rate_limiter_dep,
     get_role_repository,
     get_staff_user_repository,
+    get_technician_repository,
     get_token_revocation_store_dep,
 )
 from app.core.config import Settings, get_settings
@@ -28,6 +29,7 @@ from app.repositories.staff_users import (
     InMemoryStaffUserRepository,
     StaffUserRecord,
 )
+from app.repositories.technicians import InMemoryTechnicianRepository
 
 TEST_JWT_SECRET = "TestOnlyJwtSigningKey_9f8e7d6c5b4a3210_Silverline!"
 TEST_STAFF_PASSWORD = "StaffPass#2026!Secure"
@@ -65,6 +67,14 @@ def role_repo() -> InMemoryRoleRepository:
 def audit_log_repo() -> InMemoryAuditLogRepository:
     """Isolated in-memory append-only audit log repository per test."""
     return InMemoryAuditLogRepository()
+
+
+@pytest.fixture()
+def technician_repo(
+    staff_user_repo: InMemoryStaffUserRepository,
+) -> InMemoryTechnicianRepository:
+    """Isolated in-memory technician repository linked to the test staff user store."""
+    return InMemoryTechnicianRepository(user_repo=staff_user_repo)
 
 
 @pytest.fixture()
@@ -137,6 +147,7 @@ def client(
     staff_user_repo: InMemoryStaffUserRepository,
     role_repo: InMemoryRoleRepository,
     audit_log_repo: InMemoryAuditLogRepository,
+    technician_repo: InMemoryTechnicianRepository,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -147,6 +158,7 @@ def client(
     app.dependency_overrides[get_staff_user_repository] = lambda: staff_user_repo
     app.dependency_overrides[get_role_repository] = lambda: role_repo
     app.dependency_overrides[get_audit_log_repository] = lambda: audit_log_repo
+    app.dependency_overrides[get_technician_repository] = lambda: technician_repo
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
