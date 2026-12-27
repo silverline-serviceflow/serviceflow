@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from app.api.dependencies import SettingsDep
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.dashboards import router as dashboards_router
+from app.api.v1.endpoints.part_issues import router as part_issues_router
 from app.api.v1.endpoints.part_requests import router as part_requests_router
 from app.api.v1.endpoints.parts import router as parts_router
 from app.api.v1.endpoints.stock_balances import (
@@ -24,6 +25,7 @@ api_router.include_router(users_router)
 api_router.include_router(dashboards_router)
 api_router.include_router(parts_router)
 api_router.include_router(part_requests_router)
+api_router.include_router(part_issues_router)
 api_router.include_router(stock_locations_router)
 api_router.include_router(stock_balances_router)
 api_router.include_router(stock_adjustments_router)

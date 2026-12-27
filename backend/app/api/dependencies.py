@@ -32,6 +32,7 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.part_issues import SqlAlchemyPartIssueRepository
 from app.repositories.part_requests import SqlAlchemyPartRequestRepository
 from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.sqlalchemy_security import (
@@ -51,6 +52,7 @@ from app.repositories.stock import (
 )
 from app.services.auth import AuthService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.part_issues import PartIssueService
 from app.services.part_requests import PartRequestService
 from app.services.parts import PartsService
 from app.services.stock import StockBalanceService, StockLocationService
@@ -112,6 +114,17 @@ def get_part_request_repository(db: DbSessionDep) -> SqlAlchemyPartRequestReposi
 PartRequestRepoDep = Annotated[
     SqlAlchemyPartRequestRepository,
     Depends(get_part_request_repository),
+]
+
+
+def get_part_issue_repository(db: DbSessionDep) -> SqlAlchemyPartIssueRepository:
+    """Return the SQLAlchemy parts issue repository bound to the request session."""
+    return SqlAlchemyPartIssueRepository(db)
+
+
+PartIssueRepoDep = Annotated[
+    SqlAlchemyPartIssueRepository,
+    Depends(get_part_issue_repository),
 ]
 
 
@@ -259,6 +272,23 @@ PartRequestServiceDep = Annotated[
 ]
 
 
+def get_part_issue_service(
+    issue_repo: PartIssueRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartIssueService:
+    """Construct the PartIssueService for the current request."""
+    return PartIssueService(
+        issue_repo=issue_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartIssueServiceDep = Annotated[
+    PartIssueService,
+    Depends(get_part_issue_service),
+]
+
+
 def get_dashboard_service() -> DashboardService:
     """Construct the DashboardService backed by MockDashboardDataProvider until M1-09 lands."""
     return DashboardService(provider=MockDashboardDataProvider())
@@ -350,6 +380,10 @@ PartsCatalogueManagerDep = Annotated[
 PartsApproverDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_APPROVE)),
+]
+PartsIssuerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_ISSUE)),
 ]
 JobAssignerDep = Annotated[
     StaffUserRecord,
