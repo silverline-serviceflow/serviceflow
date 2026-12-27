@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import (
     get_audit_log_repository,
+    get_availability_repository,
     get_failed_login_tracker_dep,
     get_login_rate_limiter_dep,
     get_role_repository,
@@ -24,6 +25,7 @@ from app.core.security import (
     hash_password,
 )
 from app.main import create_application
+from app.repositories.availability import InMemoryAvailabilityRepository
 from app.repositories.skills import InMemorySkillRepository
 from app.repositories.staff_users import (
     InMemoryAuditLogRepository,
@@ -83,6 +85,12 @@ def technician_repo(
 def skill_repo(technician_repo: InMemoryTechnicianRepository) -> InMemorySkillRepository:
     """Isolated in-memory skill repository linked to the test technician store."""
     return InMemorySkillRepository(technician_repo=technician_repo)
+
+
+@pytest.fixture()
+def availability_repo() -> InMemoryAvailabilityRepository:
+    """Isolated in-memory technician availability repository per test."""
+    return InMemoryAvailabilityRepository()
 
 
 @pytest.fixture()
@@ -157,6 +165,7 @@ def client(
     audit_log_repo: InMemoryAuditLogRepository,
     technician_repo: InMemoryTechnicianRepository,
     skill_repo: InMemorySkillRepository,
+    availability_repo: InMemoryAvailabilityRepository,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -169,6 +178,7 @@ def client(
     app.dependency_overrides[get_audit_log_repository] = lambda: audit_log_repo
     app.dependency_overrides[get_technician_repository] = lambda: technician_repo
     app.dependency_overrides[get_skill_repository] = lambda: skill_repo
+    app.dependency_overrides[get_availability_repository] = lambda: availability_repo
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
