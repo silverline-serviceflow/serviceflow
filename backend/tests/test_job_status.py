@@ -7,30 +7,14 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from app.core.rbac import StaffRole
-from app.models.domain import technician, technician_assignment
 from app.models.service_job import JobStatus
-from tests.conftest import USER_ID, new_customer, sign_in
+from tests.conftest import JOBS, USER_ID, change_status, sign_in
 
-REQUESTS = "/api/v1/service-requests"
-JOBS = "/api/v1/service-jobs"
-
-# The shortest path from CREATED to each status.
-PATHS = {
-    "CREATED": [],
-    "AWAITING_CUSTOMER_APPROVAL": ["AWAITING_CUSTOMER_APPROVAL"],
-    "APPROVED": ["APPROVED"],
-    "ASSIGNED": ["APPROVED", "ASSIGNED"],
-    "IN_PROGRESS": ["APPROVED", "ASSIGNED", "IN_PROGRESS"],
-    "ON_HOLD": ["APPROVED", "ASSIGNED", "IN_PROGRESS", "ON_HOLD"],
-    "COMPLETED": ["APPROVED", "ASSIGNED", "IN_PROGRESS", "COMPLETED"],
-    "CANCELLED": ["CANCELLED"],
-    "CLOSED": ["APPROVED", "ASSIGNED", "IN_PROGRESS", "COMPLETED", "CLOSED"],
-}
 ALLOWED = {
     "CREATED": {"AWAITING_CUSTOMER_APPROVAL", "APPROVED", "CANCELLED"},
     "AWAITING_CUSTOMER_APPROVAL": {"APPROVED", "CANCELLED"},
@@ -42,65 +26,6 @@ ALLOWED = {
     "CANCELLED": set(),
     "CLOSED": set(),
 }
-
-
-@pytest.fixture()
-def manager(db_client: TestClient) -> TestClient:
-    sign_in(db_client, StaffRole.MANAGER)
-    return db_client
-
-
-@pytest.fixture()
-def new_job(manager: TestClient) -> Callable[..., str]:
-    customer_id = new_customer(manager, "0770000001")
-
-    def _create(status: str = "CREATED") -> str:
-        body = {
-            "customer_id": customer_id,
-            "service_category": "MOBILE_REPAIR",
-            "request_channel": "WALK_IN",
-            "reported_issue": "Cracked screen",
-        }
-        request_id = manager.post(REQUESTS, json=body).json()["request_id"]
-        job = {"job_type": "MOBILE_REPAIR", "service_mode": "IN_STORE"}
-        response = manager.post(f"{REQUESTS}/{request_id}/jobs", json=job)
-        assert response.status_code == 201, response.text
-        job_id = response.json()["job_id"]
-        for step in PATHS[status]:
-            assert change(manager, job_id, step).status_code == 200
-        return job_id
-
-    return _create
-
-
-@pytest.fixture()
-def assign(engine: Engine) -> Callable[..., None]:
-    """Assign a job to the signed-in user. M5 owns the assignment API."""
-
-    def _assign(job_id: str, assignment_status: str = "ACTIVE") -> None:
-        with engine.begin() as connection:
-            technician_id = connection.scalar(
-                insert(technician)
-                .values(user_id=USER_ID, employee_code="T-1", employment_status="ACTIVE")
-                .returning(technician.c.technician_id)
-            )
-            connection.execute(
-                insert(technician_assignment).values(
-                    job_id=job_id,
-                    technician_id=technician_id,
-                    assigned_by_user_id=USER_ID,
-                    assignment_role="PRIMARY",
-                    assignment_status=assignment_status,
-                )
-            )
-
-    yield _assign
-    with engine.begin() as connection:
-        connection.execute(text("TRUNCATE technician CASCADE"))
-
-
-def change(client: TestClient, job_id: str, status: str | None, **fields: object):
-    return client.patch(f"{JOBS}/{job_id}/status", json={"new_status": status} | fields)
 
 
 def history(client: TestClient, job_id: str) -> list[dict]:
@@ -115,10 +40,10 @@ def history(client: TestClient, job_id: str) -> list[dict]:
 def test_only_authorized_staff_have_access(client: TestClient) -> None:
     job_id = str(uuid4())
     history_url = f"{JOBS}/{job_id}/status-history"
-    assert change(client, job_id, "APPROVED").status_code == 401
+    assert change_status(client, job_id, "APPROVED").status_code == 401
     assert client.get(history_url).status_code == 401
     sign_in(client, StaffRole.FRONT_DESK)
-    assert change(client, job_id, "APPROVED").status_code == 403
+    assert change_status(client, job_id, "APPROVED").status_code == 403
     sign_in(client, StaffRole.TECHNICIAN)
     assert client.get(history_url).status_code == 403
 
@@ -161,7 +86,7 @@ def test_only_allowed_transitions_succeed(
     for new in JobStatus:
         job_id = new_job(current)
         before = (manager.get(f"{JOBS}/{job_id}").json(), history(manager, job_id))
-        response = change(manager, job_id, new)
+        response = change_status(manager, job_id, new)
         if new in ALLOWED[current]:
             assert response.status_code == 200, (current, new)
             assert response.json()["current_status"] == new
@@ -177,7 +102,7 @@ def test_only_allowed_transitions_succeed(
 def test_completing_records_time_and_note(manager: TestClient, new_job: Callable[..., str]) -> None:
     job_id = new_job("IN_PROGRESS")
     assert manager.get(f"{JOBS}/{job_id}").json()["completed_at"] is None
-    job = change(manager, job_id, "COMPLETED", change_note=" Screen replaced ").json()
+    job = change_status(manager, job_id, "COMPLETED", change_note=" Screen replaced ").json()
     latest = history(manager, job_id)[0]
     assert latest["change_note"] == "Screen replaced"
     assert latest["changed_by_user_id"] == str(USER_ID)
@@ -185,7 +110,7 @@ def test_completing_records_time_and_note(manager: TestClient, new_job: Callable
         latest["changed_at"]
     )
     # Closing keeps the original completion time.
-    assert change(manager, job_id, "CLOSED").json()["completed_at"] == job["completed_at"]
+    assert change_status(manager, job_id, "CLOSED").json()["completed_at"] == job["completed_at"]
 
 
 def test_history_is_paginated_newest_first(
@@ -208,7 +133,7 @@ def test_history_is_paginated_newest_first(
 def test_unknown_job_returns_404(manager: TestClient) -> None:
     job_id = str(uuid4())
     for response in (
-        change(manager, job_id, "APPROVED"),
+        change_status(manager, job_id, "APPROVED"),
         manager.get(f"{JOBS}/{job_id}/status-history"),
     ):
         assert (response.status_code, response.json()["code"]) == (404, "SERVICE_JOB_NOT_FOUND")
@@ -221,7 +146,7 @@ def test_assigned_technician_reports_progress(
     assign(job_id)
     sign_in(manager, StaffRole.TECHNICIAN)
     for status in ("IN_PROGRESS", "ON_HOLD", "IN_PROGRESS", "COMPLETED"):
-        assert change(manager, job_id, status).status_code == 200
+        assert change_status(manager, job_id, status).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -243,7 +168,7 @@ def test_technician_cannot_make_manager_decisions(
     job_id = new_job(current)
     assign(job_id)
     sign_in(manager, StaffRole.TECHNICIAN)
-    response = change(manager, job_id, new)
+    response = change_status(manager, job_id, new)
     assert (response.status_code, response.json()["code"]) == (403, "JOB_STATUS_NOT_PERMITTED")
 
 
@@ -260,7 +185,7 @@ def test_technician_cannot_change_unassigned_jobs(
     elif assignment:
         assign(job_id, assignment)
     sign_in(manager, StaffRole.TECHNICIAN)
-    response = change(manager, job_id, "IN_PROGRESS")
+    response = change_status(manager, job_id, "IN_PROGRESS")
     assert (response.status_code, response.json()["code"]) == (403, "JOB_NOT_ASSIGNED")
     sign_in(manager, StaffRole.MANAGER)
     assert len(history(manager, job_id)) == 3
@@ -269,7 +194,9 @@ def test_technician_cannot_change_unassigned_jobs(
 def test_simultaneous_changes_apply_once(manager: TestClient, new_job: Callable[..., str]) -> None:
     job_id = new_job("IN_PROGRESS")
     with ThreadPoolExecutor(max_workers=5) as pool:
-        codes = list(pool.map(lambda _: change(manager, job_id, "COMPLETED").status_code, range(5)))
+        codes = list(
+            pool.map(lambda _: change_status(manager, job_id, "COMPLETED").status_code, range(5))
+        )
     assert sorted(codes) == [200, 422, 422, 422, 422]
     assert len(history(manager, job_id)) == 5
 
@@ -287,7 +214,7 @@ def test_job_is_unchanged_when_history_cannot_be_saved(
         )
     try:
         with pytest.raises(IntegrityError):
-            change(manager, job_id, "APPROVED")
+            change_status(manager, job_id, "APPROVED")
     finally:
         with engine.begin() as connection:
             connection.execute(

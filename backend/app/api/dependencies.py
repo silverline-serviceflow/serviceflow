@@ -38,6 +38,12 @@ from app.repositories.appointments import (
     SqlAlchemyAppointmentRepository,
     SqlAlchemyJobLookupGateway,
 )
+from app.repositories.assignments import (
+    AssignmentRepository,
+    JobWorkflowGateway,
+    SqlAlchemyAssignmentRepository,
+    SqlAlchemyJobWorkflowGateway,
+)
 from app.repositories.availability import (
     AvailabilityRepository,
     SqlAlchemyAvailabilityRepository,
@@ -60,6 +66,7 @@ from app.repositories.technicians import (
     TechnicianRepository,
 )
 from app.services.appointments import AppointmentService
+from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
@@ -129,6 +136,16 @@ def get_job_lookup_gateway(db: DbSessionDep) -> JobLookupGateway:
     return SqlAlchemyJobLookupGateway(db)
 
 
+def get_assignment_repository(db: DbSessionDep) -> AssignmentRepository:
+    """Return the PostgreSQL SQLAlchemy assignment repository bound to the request session."""
+    return SqlAlchemyAssignmentRepository(db)
+
+
+def get_job_workflow_gateway(db: DbSessionDep) -> JobWorkflowGateway:
+    """Return the PostgreSQL JobWorkflowGateway backed by ServiceJobService."""
+    return SqlAlchemyJobWorkflowGateway(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -156,6 +173,8 @@ SkillRepoDep = Annotated[SkillRepository, Depends(get_skill_repository)]
 AvailabilityRepoDep = Annotated[AvailabilityRepository, Depends(get_availability_repository)]
 AppointmentRepoDep = Annotated[AppointmentRepository, Depends(get_appointment_repository)]
 JobLookupGatewayDep = Annotated[JobLookupGateway, Depends(get_job_lookup_gateway)]
+AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
+JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -279,6 +298,24 @@ def get_appointment_service(
 
 
 AppointmentServiceDep = Annotated[AppointmentService, Depends(get_appointment_service)]
+
+
+def get_assignment_service(
+    assignment_repo: AssignmentRepoDep,
+    technician_repo: TechnicianRepoDep,
+    job_gateway: JobWorkflowGatewayDep,
+    audit_repo: AuditLogRepoDep,
+) -> AssignmentService:
+    """Construct the request-scoped AssignmentService."""
+    return AssignmentService(
+        assignment_repo=assignment_repo,
+        technician_repo=technician_repo,
+        job_gateway=job_gateway,
+        audit_repo=audit_repo,
+    )
+
+
+AssignmentServiceDep = Annotated[AssignmentService, Depends(get_assignment_service)]
 
 
 def get_dashboard_service() -> DashboardService:
