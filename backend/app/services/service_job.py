@@ -77,10 +77,14 @@ class ServiceJobService:
 
         Set ``assigned_only`` for technicians, who may only report progress on their own jobs.
         """
-        # The row lock makes simultaneous changes apply one at a time.
-        job = self._found(self._jobs.get_for_update(job_id))
+        job = self.lock(job_id)
         if assigned_only:
-            self._check_technician(job, data.new_status, user_id)
+            self.require_assigned(job_id, user_id)
+            if data.new_status not in _TECHNICIAN_STATUSES:
+                raise ForbiddenError(
+                    f"Only a manager can change a job to {data.new_status}.",
+                    code="JOB_STATUS_NOT_PERMITTED",
+                )
 
         previous_status = job.current_status
         if data.new_status not in _TRANSITIONS[JobStatus(previous_status)]:
@@ -98,13 +102,16 @@ class ServiceJobService:
         self._session.commit()
         return job
 
-    def _check_technician(self, job: ServiceJob, new_status: JobStatus, user_id: UUID) -> None:
-        if not self._jobs.is_assigned_to(job.job_id, user_id):
+    def lock(self, job_id: UUID) -> ServiceJob:
+        """Return a job and hold its row, so simultaneous changes apply one at a time."""
+        return self._found(self._jobs.get_for_update(job_id))
+
+    def require_assigned(self, job_id: UUID, user_id: UUID) -> UUID:
+        """Return the user's technician ID, or refuse if the job is not assigned to them."""
+        technician_id = self._jobs.assigned_technician_id(job_id, user_id)
+        if technician_id is None:
             raise ForbiddenError("This job is not assigned to you.", code="JOB_NOT_ASSIGNED")
-        if new_status not in _TECHNICIAN_STATUSES:
-            raise ForbiddenError(
-                f"Only a manager can change a job to {new_status}.", code="JOB_STATUS_NOT_PERMITTED"
-            )
+        return technician_id
 
     @staticmethod
     def _found(job: ServiceJob | None) -> ServiceJob:
