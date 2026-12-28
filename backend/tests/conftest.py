@@ -21,6 +21,8 @@ from app.api.dependencies import (
     get_job_lookup_gateway,
     get_job_workflow_gateway,
     get_login_rate_limiter_dep,
+    get_payment_job_gateway,
+    get_payment_repository,
     get_role_repository,
     get_skill_repository,
     get_staff_user_repository,
@@ -51,6 +53,10 @@ from app.repositories.assignments import (
     InMemoryJobWorkflowGateway,
 )
 from app.repositories.availability import InMemoryAvailabilityRepository
+from app.repositories.payments import (
+    InMemoryPaymentJobGateway,
+    InMemoryPaymentRepository,
+)
 from app.repositories.skills import InMemorySkillRepository
 from app.repositories.staff_users import (
     InMemoryAuditLogRepository,
@@ -163,6 +169,18 @@ def job_gateway() -> InMemoryJobWorkflowGateway:
 
 
 @pytest.fixture()
+def payment_repo() -> InMemoryPaymentRepository:
+    """Isolated in-memory payment repository per test."""
+    return InMemoryPaymentRepository()
+
+
+@pytest.fixture()
+def payment_job_gateway() -> InMemoryPaymentJobGateway:
+    """Isolated in-memory payment job gateway per test."""
+    return InMemoryPaymentJobGateway()
+
+
+@pytest.fixture()
 def warranty_repo() -> InMemoryWarrantyRepository:
     """Isolated in-memory warranty repository per test."""
     return InMemoryWarrantyRepository()
@@ -251,6 +269,8 @@ def client(
     job_lookup_gateway: InMemoryJobLookupGateway,
     assignment_repo: InMemoryAssignmentRepository,
     job_gateway: InMemoryJobWorkflowGateway,
+    payment_repo: InMemoryPaymentRepository,
+    payment_job_gateway: InMemoryPaymentJobGateway,
     warranty_repo: InMemoryWarrantyRepository,
     warranty_target_gateway: InMemoryWarrantyTargetGateway,
     token_revocation_store: InMemoryTokenRevocationStore,
@@ -270,6 +290,8 @@ def client(
     app.dependency_overrides[get_job_lookup_gateway] = lambda: job_lookup_gateway
     app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
     app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
+    app.dependency_overrides[get_payment_repository] = lambda: payment_repo
+    app.dependency_overrides[get_payment_job_gateway] = lambda: payment_job_gateway
     app.dependency_overrides[get_warranty_repository] = lambda: warranty_repo
     app.dependency_overrides[get_warranty_target_gateway] = lambda: warranty_target_gateway
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
