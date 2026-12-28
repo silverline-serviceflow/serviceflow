@@ -75,6 +75,12 @@ from app.repositories.technicians import (
     SqlAlchemyTechnicianRepository,
     TechnicianRepository,
 )
+from app.repositories.warranties import (
+    SqlAlchemyWarrantyRepository,
+    SqlAlchemyWarrantyTargetGateway,
+    WarrantyRepository,
+    WarrantyTargetGateway,
+)
 from app.services.appointments import AppointmentService
 from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
@@ -91,6 +97,7 @@ from app.services.skills import SkillService
 from app.services.stock import StockBalanceService, StockLocationService
 from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
+from app.services.warranties import WarrantyService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 DbSessionDep = Annotated[Session, Depends(get_db_session)]
@@ -255,6 +262,16 @@ def get_job_workflow_gateway(db: DbSessionDep) -> JobWorkflowGateway:
     return SqlAlchemyJobWorkflowGateway(db)
 
 
+def get_warranty_repository(db: DbSessionDep) -> WarrantyRepository:
+    """Return the PostgreSQL SQLAlchemy warranty repository bound to the request session."""
+    return SqlAlchemyWarrantyRepository(db)
+
+
+def get_warranty_target_gateway(db: DbSessionDep) -> WarrantyTargetGateway:
+    """Return the PostgreSQL read-only WarrantyTargetGateway bound to device and service_job."""
+    return SqlAlchemyWarrantyTargetGateway(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -284,6 +301,8 @@ AppointmentRepoDep = Annotated[AppointmentRepository, Depends(get_appointment_re
 JobLookupGatewayDep = Annotated[JobLookupGateway, Depends(get_job_lookup_gateway)]
 AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
 JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
+WarrantyRepoDep = Annotated[WarrantyRepository, Depends(get_warranty_repository)]
+WarrantyTargetGatewayDep = Annotated[WarrantyTargetGateway, Depends(get_warranty_target_gateway)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -565,6 +584,22 @@ def get_assignment_service(
 
 
 AssignmentServiceDep = Annotated[AssignmentService, Depends(get_assignment_service)]
+
+
+def get_warranty_service(
+    warranty_repo: WarrantyRepoDep,
+    target_gateway: WarrantyTargetGatewayDep,
+    audit_repo: AuditLogRepoDep,
+) -> WarrantyService:
+    """Construct the request-scoped WarrantyService."""
+    return WarrantyService(
+        warranty_repo=warranty_repo,
+        target_gateway=target_gateway,
+        audit_repo=audit_repo,
+    )
+
+
+WarrantyServiceDep = Annotated[WarrantyService, Depends(get_warranty_service)]
 
 
 def get_dashboard_service() -> DashboardService:

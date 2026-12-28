@@ -36,6 +36,7 @@ from app.api.v1.endpoints.stock_balances import (
 from app.api.v1.endpoints.stock_locations import router as stock_locations_router
 from app.api.v1.endpoints.technicians import router as technicians_router
 from app.api.v1.endpoints.users import router as users_router
+from app.api.v1.endpoints.warranties import router as warranties_router
 from app.core.versioning import attach_api_version_header
 from app.schemas.health import ApiInfoResponse
 
@@ -65,6 +66,7 @@ api_router.include_router(stock_balances_router)
 api_router.include_router(stock_adjustments_router)
 api_router.include_router(stock_movements_router)
 api_router.include_router(inventory_reports_router)
+api_router.include_router(warranties_router)
 
 
 @api_router.get("/", response_model=ApiInfoResponse, tags=["Meta"])

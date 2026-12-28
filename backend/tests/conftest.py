@@ -26,6 +26,8 @@ from app.api.dependencies import (
     get_staff_user_repository,
     get_technician_repository,
     get_token_revocation_store_dep,
+    get_warranty_repository,
+    get_warranty_target_gateway,
 )
 from app.core.config import Settings, get_settings
 from app.core.rbac import StaffRole
@@ -57,6 +59,10 @@ from app.repositories.staff_users import (
     StaffUserRecord,
 )
 from app.repositories.technicians import InMemoryTechnicianRepository
+from app.repositories.warranties import (
+    InMemoryWarrantyRepository,
+    InMemoryWarrantyTargetGateway,
+)
 
 TEST_JWT_SECRET = "TestOnlyJwtSigningKey_9f8e7d6c5b4a3210_Silverline!"
 TEST_STAFF_PASSWORD = "StaffPass#2026!Secure"
@@ -157,6 +163,18 @@ def job_gateway() -> InMemoryJobWorkflowGateway:
 
 
 @pytest.fixture()
+def warranty_repo() -> InMemoryWarrantyRepository:
+    """Isolated in-memory warranty repository per test."""
+    return InMemoryWarrantyRepository()
+
+
+@pytest.fixture()
+def warranty_target_gateway() -> InMemoryWarrantyTargetGateway:
+    """Isolated in-memory warranty target gateway per test."""
+    return InMemoryWarrantyTargetGateway()
+
+
+@pytest.fixture()
 def token_revocation_store() -> InMemoryTokenRevocationStore:
     """Isolated token revocation store per test."""
     return InMemoryTokenRevocationStore()
@@ -233,6 +251,8 @@ def client(
     job_lookup_gateway: InMemoryJobLookupGateway,
     assignment_repo: InMemoryAssignmentRepository,
     job_gateway: InMemoryJobWorkflowGateway,
+    warranty_repo: InMemoryWarrantyRepository,
+    warranty_target_gateway: InMemoryWarrantyTargetGateway,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -250,6 +270,8 @@ def client(
     app.dependency_overrides[get_job_lookup_gateway] = lambda: job_lookup_gateway
     app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
     app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
+    app.dependency_overrides[get_warranty_repository] = lambda: warranty_repo
+    app.dependency_overrides[get_warranty_target_gateway] = lambda: warranty_target_gateway
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
