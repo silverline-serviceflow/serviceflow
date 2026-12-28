@@ -46,6 +46,32 @@
 | `GET` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one customer |
 | `PATCH` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied contact details |
 
+### Customer Devices (`M4-02`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/customers/{customer_id}/devices` | `MANAGER`, `FRONT_DESK` | Record a device; `409 DEVICE_ALREADY_RECORDED` if the serial/IMEI exists |
+| `GET` | `/api/v1/customers/{customer_id}/devices` | `MANAGER`, `FRONT_DESK` | Paginated devices of one customer |
+| `GET` | `/api/v1/devices` | `MANAGER`, `FRONT_DESK` | Paginated devices; filter by `search` or complete `serial_imei` |
+| `GET` | `/api/v1/devices/{device_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one device |
+| `PATCH` | `/api/v1/devices/{device_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied details; the owner cannot change |
+
+### Service Requests (`M4-03`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Record a request; `422 DEVICE_CUSTOMER_MISMATCH` if the device belongs to someone else |
+| `GET` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests; filter by `request_status` or complete `request_number` |
+| `GET` | `/api/v1/service-requests/{request_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one request |
+| `GET` | `/api/v1/service-requests/{request_id}/status` | `MANAGER`, `FRONT_DESK` | Retrieve only the current status |
+| `GET` | `/api/v1/customers/{customer_id}/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests of one customer |
+
+### Request Review & Job Cards (`M4-04`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `PATCH` | `/api/v1/service-requests/{request_id}/status` | `MANAGER` | Mark a request under review, rejected or cancelled; `422 INVALID_REQUEST_STATUS` if not allowed |
+| `POST` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER` | Create a job card and mark the request converted |
+| `GET` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER`, `FRONT_DESK` | Paginated jobs of one request |
+| `GET` | `/api/v1/service-jobs/{job_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one job card |
+
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
