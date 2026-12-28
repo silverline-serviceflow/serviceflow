@@ -13,7 +13,7 @@ from app.repositories.service_job import ServiceJobRepository
 from app.schemas.service_job import JobStatusUpdate, ServiceJobCreate
 from app.services.service_request import ServiceRequestService
 
-# Proposed workflow from section 8.1 of the database design, plus CREATED to CANCELLED.
+# Agreed workflow: section 8.1 of the database design, plus CREATED to CANCELLED.
 # Completed jobs cannot be reopened (SD-009).
 _TRANSITIONS = {
     JobStatus.CREATED: {

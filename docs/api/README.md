@@ -78,7 +78,7 @@
 | `PATCH` | `/api/v1/service-jobs/{job_id}/status` | `MANAGER`, assigned `TECHNICIAN` | Change the status with an optional `change_note`; `422 INVALID_JOB_STATUS` if the change is not allowed |
 | `GET` | `/api/v1/service-jobs/{job_id}/status-history` | `MANAGER`, `FRONT_DESK` | Paginated status changes, newest first |
 
-Proposed transitions, awaiting team confirmation:
+Allowed transitions, agreed by the team:
 
 | From | To |
 | --- | --- |
