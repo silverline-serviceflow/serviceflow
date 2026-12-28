@@ -4,6 +4,7 @@ Register the domain tables and security mappings on the same metadata.
 """
 
 from app.models import domain
+from app.models.customer import Customer
 from app.models.security import AppUser, AuditLog, Role, UserRole
 
-__all__ = ["AppUser", "AuditLog", "Role", "UserRole", "domain"]
+__all__ = ["AppUser", "AuditLog", "Customer", "Role", "UserRole", "domain"]

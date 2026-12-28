@@ -36,6 +36,7 @@ from app.repositories.availability import (
     AvailabilityRepository,
     SqlAlchemyAvailabilityRepository,
 )
+from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.skills import SkillRepository, SqlAlchemySkillRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
@@ -55,6 +56,7 @@ from app.repositories.technicians import (
 from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.parts import PartsService
 from app.services.skills import SkillService
 from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
@@ -72,6 +74,17 @@ _bearer_scheme = HTTPBearer(
 def get_staff_user_repository(db: DbSessionDep) -> StaffUserRepository:
     """Return the PostgreSQL SQLAlchemy staff user repository bound to the request session."""
     return SqlAlchemyStaffUserRepository(db)
+
+
+def get_part_repository(db: DbSessionDep) -> SqlAlchemyPartRepository:
+    """Return the SQLAlchemy parts repository bound to the request session."""
+    return SqlAlchemyPartRepository(db)
+
+
+PartRepoDep = Annotated[
+    SqlAlchemyPartRepository,
+    Depends(get_part_repository),
+]
 
 
 def get_role_repository(db: DbSessionDep) -> RoleRepository:
@@ -164,7 +177,21 @@ def get_staff_user_admin_service(
     )
 
 
-StaffUserAdminServiceDep = Annotated[StaffUserAdminService, Depends(get_staff_user_admin_service)]
+StaffUserAdminServiceDep = Annotated[
+    StaffUserAdminService,
+    Depends(get_staff_user_admin_service),
+]
+
+
+def get_parts_service(part_repo: PartRepoDep) -> PartsService:
+    """Construct the PartsService for the current request."""
+    return PartsService(part_repo=part_repo)
+
+
+PartsServiceDep = Annotated[
+    PartsService,
+    Depends(get_parts_service),
+]
 
 
 def get_technician_service(
@@ -298,6 +325,10 @@ FrontDeskUserDep = Annotated[StaffUserRecord, Depends(require_front_desk)]
 UserAdminDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.USERS_MANAGE, Permission.ROLES_ASSIGN)),
+]
+PartsCatalogueManagerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_CATALOGUE_MANAGE)),
 ]
 PartsApproverDep = Annotated[
     StaffUserRecord,

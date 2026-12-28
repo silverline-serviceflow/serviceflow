@@ -97,7 +97,7 @@ Use `BusinessRuleError(message="...", code="...")` for domain rules that pass sc
 ## 3. Pagination & Sorting Conventions (`KAN-188`)
 
 ### Query Parameters
-- `page`: 1-indexed integer (`>= 1`, default `1`)
+- `page`: 1-indexed integer (`1`–`1000000`, default `1`)
 - `page_size`: integer (`1`–`100`, default `20`)
 - `sort_by`: strictly validated against a per-endpoint allowlist via `create_sort_dependency(...)` (unknown values return `400 INVALID_SORT_FIELD`)
 - `sort_order`: `asc` or `desc` (default `desc`)
