@@ -8,15 +8,15 @@
   --muted: #f1f5f9;
   --muted-foreground: #475569;
   --border: #e2e8f0;
-  --primary: #0f172a;
-  --primary-foreground: #f8fafc;
-  --secondary: #e2e8f0;
-  --secondary-foreground: #0f172a;
-  --accent: #0ea5e9;
-  --accent-foreground: #f8fafc;
+  --primary: #005f8d;
+  --primary-foreground: #ffffff;
+  --secondary: #e0f2fe;
+  --secondary-foreground: #003d5b;
+  --accent: #0284c7;
+  --accent-foreground: #ffffff;
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
-  --ring: #0ea5e9;
+  --ring: #0284c7;
   --radius: 0.5rem;
 }
 

@@ -32,7 +32,18 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.assignments import (
+    AssignmentRepository,
+    JobWorkflowGateway,
+    SqlAlchemyAssignmentRepository,
+    SqlAlchemyJobWorkflowGateway,
+)
+from app.repositories.availability import (
+    AvailabilityRepository,
+    SqlAlchemyAvailabilityRepository,
+)
 from app.repositories.parts import SqlAlchemyPartRepository
+from app.repositories.skills import SkillRepository, SqlAlchemySkillRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
     SqlAlchemyRoleRepository,
@@ -44,9 +55,17 @@ from app.repositories.staff_users import (
     StaffUserRecord,
     StaffUserRepository,
 )
+from app.repositories.technicians import (
+    SqlAlchemyTechnicianRepository,
+    TechnicianRepository,
+)
+from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
+from app.services.availability import AvailabilityService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
 from app.services.parts import PartsService
+from app.services.skills import SkillService
+from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -85,6 +104,31 @@ def get_audit_log_repository(db: DbSessionDep) -> AuditLogRepository:
     return SqlAlchemyAuditLogRepository(db)
 
 
+def get_technician_repository(db: DbSessionDep) -> TechnicianRepository:
+    """Return the PostgreSQL SQLAlchemy technician repository bound to the request session."""
+    return SqlAlchemyTechnicianRepository(db)
+
+
+def get_skill_repository(db: DbSessionDep) -> SkillRepository:
+    """Return the PostgreSQL SQLAlchemy skill repository bound to the request session."""
+    return SqlAlchemySkillRepository(db)
+
+
+def get_availability_repository(db: DbSessionDep) -> AvailabilityRepository:
+    """Return the PostgreSQL SQLAlchemy availability repository bound to the request session."""
+    return SqlAlchemyAvailabilityRepository(db)
+
+
+def get_assignment_repository(db: DbSessionDep) -> AssignmentRepository:
+    """Return the PostgreSQL SQLAlchemy assignment repository bound to the request session."""
+    return SqlAlchemyAssignmentRepository(db)
+
+
+def get_job_workflow_gateway(db: DbSessionDep) -> JobWorkflowGateway:
+    """Return the PostgreSQL JobWorkflowGateway backed by ServiceJobService."""
+    return SqlAlchemyJobWorkflowGateway(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -107,6 +151,11 @@ def get_failed_login_tracker_dep(settings: SettingsDep) -> FailedLoginTracker:
 StaffUserRepoDep = Annotated[StaffUserRepository, Depends(get_staff_user_repository)]
 RoleRepoDep = Annotated[RoleRepository, Depends(get_role_repository)]
 AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository)]
+TechnicianRepoDep = Annotated[TechnicianRepository, Depends(get_technician_repository)]
+SkillRepoDep = Annotated[SkillRepository, Depends(get_skill_repository)]
+AvailabilityRepoDep = Annotated[AvailabilityRepository, Depends(get_availability_repository)]
+AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
+JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -162,6 +211,72 @@ PartsServiceDep = Annotated[
     PartsService,
     Depends(get_parts_service),
 ]
+
+
+def get_technician_service(
+    technician_repo: TechnicianRepoDep,
+    user_repo: StaffUserRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> TechnicianService:
+    """Construct the request-scoped TechnicianService."""
+    return TechnicianService(
+        technician_repo=technician_repo,
+        user_repo=user_repo,
+        audit_repo=audit_repo,
+    )
+
+
+TechnicianServiceDep = Annotated[TechnicianService, Depends(get_technician_service)]
+
+
+def get_skill_service(
+    skill_repo: SkillRepoDep,
+    technician_repo: TechnicianRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> SkillService:
+    """Construct the request-scoped SkillService."""
+    return SkillService(
+        skill_repo=skill_repo,
+        technician_repo=technician_repo,
+        audit_repo=audit_repo,
+    )
+
+
+SkillServiceDep = Annotated[SkillService, Depends(get_skill_service)]
+
+
+def get_availability_service(
+    availability_repo: AvailabilityRepoDep,
+    technician_repo: TechnicianRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> AvailabilityService:
+    """Construct the request-scoped AvailabilityService."""
+    return AvailabilityService(
+        availability_repo=availability_repo,
+        technician_repo=technician_repo,
+        audit_repo=audit_repo,
+    )
+
+
+AvailabilityServiceDep = Annotated[AvailabilityService, Depends(get_availability_service)]
+
+
+def get_assignment_service(
+    assignment_repo: AssignmentRepoDep,
+    technician_repo: TechnicianRepoDep,
+    job_gateway: JobWorkflowGatewayDep,
+    audit_repo: AuditLogRepoDep,
+) -> AssignmentService:
+    """Construct the request-scoped AssignmentService."""
+    return AssignmentService(
+        assignment_repo=assignment_repo,
+        technician_repo=technician_repo,
+        job_gateway=job_gateway,
+        audit_repo=audit_repo,
+    )
+
+
+AssignmentServiceDep = Annotated[AssignmentService, Depends(get_assignment_service)]
 
 
 def get_dashboard_service() -> DashboardService:
