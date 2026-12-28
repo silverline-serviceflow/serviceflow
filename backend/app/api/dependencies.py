@@ -32,6 +32,10 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.availability import (
+    AvailabilityRepository,
+    SqlAlchemyAvailabilityRepository,
+)
 from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.skills import SkillRepository, SqlAlchemySkillRepository
 from app.repositories.sqlalchemy_security import (
@@ -50,6 +54,7 @@ from app.repositories.technicians import (
     TechnicianRepository,
 )
 from app.services.auth import AuthService
+from app.services.availability import AvailabilityService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
 from app.services.parts import PartsService
 from app.services.skills import SkillService
@@ -102,6 +107,11 @@ def get_skill_repository(db: DbSessionDep) -> SkillRepository:
     return SqlAlchemySkillRepository(db)
 
 
+def get_availability_repository(db: DbSessionDep) -> AvailabilityRepository:
+    """Return the PostgreSQL SQLAlchemy availability repository bound to the request session."""
+    return SqlAlchemyAvailabilityRepository(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -126,6 +136,7 @@ RoleRepoDep = Annotated[RoleRepository, Depends(get_role_repository)]
 AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository)]
 TechnicianRepoDep = Annotated[TechnicianRepository, Depends(get_technician_repository)]
 SkillRepoDep = Annotated[SkillRepository, Depends(get_skill_repository)]
+AvailabilityRepoDep = Annotated[AvailabilityRepository, Depends(get_availability_repository)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -213,6 +224,22 @@ def get_skill_service(
 
 
 SkillServiceDep = Annotated[SkillService, Depends(get_skill_service)]
+
+
+def get_availability_service(
+    availability_repo: AvailabilityRepoDep,
+    technician_repo: TechnicianRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> AvailabilityService:
+    """Construct the request-scoped AvailabilityService."""
+    return AvailabilityService(
+        availability_repo=availability_repo,
+        technician_repo=technician_repo,
+        audit_repo=audit_repo,
+    )
+
+
+AvailabilityServiceDep = Annotated[AvailabilityService, Depends(get_availability_service)]
 
 
 def get_dashboard_service() -> DashboardService:
