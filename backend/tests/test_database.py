@@ -58,6 +58,7 @@ def test_base_metadata_uses_schema_baseline_naming_conventions() -> None:
         "service_request",
         "service_job",
         "job_status_history",
+        "job_handover",
         "diagnosis",
         "technician",
         "technician_assignment",

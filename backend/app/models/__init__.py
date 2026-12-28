@@ -7,6 +7,7 @@ from app.models import domain
 from app.models.customer import Customer
 from app.models.device import Device
 from app.models.diagnosis import Diagnosis
+from app.models.job_handover import JobHandover
 from app.models.job_status_history import JobStatusHistory
 from app.models.security import AppUser, AuditLog, Role, UserRole
 from app.models.service_job import ServiceJob
@@ -18,6 +19,7 @@ __all__ = [
     "Customer",
     "Device",
     "Diagnosis",
+    "JobHandover",
     "JobStatusHistory",
     "Role",
     "ServiceJob",

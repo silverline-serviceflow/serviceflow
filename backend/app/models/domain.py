@@ -225,6 +225,35 @@ diagnosis = Table(
     Index(None, "job_id", desc("diagnosed_at")),
 )
 
+job_handover = Table(
+    "job_handover",
+    Base.metadata,
+    Column("handover_id", Uuid, primary_key=True, server_default=text("gen_random_uuid()")),
+    Column(
+        "job_id",
+        Uuid,
+        ForeignKey("service_job.job_id", ondelete="RESTRICT"),
+        nullable=False,
+        unique=True,
+    ),
+    Column(
+        "recorded_by_user_id",
+        Uuid,
+        ForeignKey("app_user.user_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("received_by_name", String(150), nullable=False),
+    Column("outcome", String(20), nullable=False),
+    Column("note", Text),
+    Column(
+        "handed_over_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    ),
+    CheckConstraint("outcome IN ('RESOLVED', 'NOT_RESOLVED')", name="outcome"),
+)
+
 technician = Table(
     "technician",
     Base.metadata,

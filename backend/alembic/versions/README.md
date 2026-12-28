@@ -6,6 +6,9 @@ and inserts `MANAGER`, `TECHNICIAN` and `FRONT_DESK`. It creates no staff accoun
 Revision `0002` adds the sequences behind `customer_code`, `request_number` and
 `job_number`. Autogenerate and `alembic check` do not detect sequences.
 
+Revision `0004` adds `job_handover` (M4-07). `0003` is reserved for the open inventory
+pull request. Whichever merges second must point its `down_revision` at the other.
+
 ## Local setup
 
 Start [PostgreSQL 17](../../../docs/database/docker-postgresql.md) with
