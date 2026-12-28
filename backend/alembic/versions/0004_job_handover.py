@@ -1,7 +1,7 @@
 """job handover
 
 Revision ID: 0004
-Revises: 0002
+Revises: 0003
 Create Date: 2026-12-28 18:00:00
 """
 
@@ -13,8 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "0004"
-# 0003 belongs to the open inventory pull request. Change this to "0003" if that merges first.
-down_revision: str | None = "0002"
+down_revision: str | None = "0003"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -6,8 +6,10 @@ and inserts `MANAGER`, `TECHNICIAN` and `FRONT_DESK`. It creates no staff accoun
 Revision `0002` adds the sequences behind `customer_code`, `request_number` and
 `job_number`. Autogenerate and `alembic check` do not detect sequences.
 
-Revision `0004` adds `job_handover` (M4-07). `0003` is reserved for the open inventory
-pull request. Whichever merges second must point its `down_revision` at the other.
+Revision `0003` makes `part_issue.destination_location_id` nullable for the
+confirmed single common `SHOP` stock location workflow (M6-05).
+
+Revision `0004` adds `job_handover` (M4-07).
 
 ## Local setup
 
