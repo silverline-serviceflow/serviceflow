@@ -4,21 +4,11 @@ from datetime import datetime
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
+from app.schemas.fields import BlankToNone, SafeText
 from app.utils.phone import is_valid_phone, normalize_phone
-
-
-def _reject_null_character(value: str) -> str:
-    # PostgreSQL text cannot store NUL, so reject it here instead of failing in the database.
-    if "\x00" in value:
-        raise PydanticCustomError("invalid_text", "Text contains an unsupported character.")
-    return value
-
-
-def _blank_to_none(value: object) -> object:
-    return None if isinstance(value, str) and not value.strip() else value
 
 
 def _validate_phone(value: str) -> str:
@@ -30,20 +20,15 @@ def _validate_phone(value: str) -> str:
     return phone
 
 
-SafeText = Annotated[str, AfterValidator(_reject_null_character)]
 FullName = Annotated[SafeText, Field(min_length=1, max_length=150)]
 Phone = Annotated[str, Field(max_length=40), AfterValidator(_validate_phone)]
-OptionalPhone = Annotated[Phone | None, BeforeValidator(_blank_to_none)]
+OptionalPhone = Annotated[Phone | None, BlankToNone]
 OptionalEmail = Annotated[
     Annotated[SafeText, Field(max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")] | None,
-    BeforeValidator(_blank_to_none),
+    BlankToNone,
 ]
-OptionalAddress = Annotated[
-    Annotated[SafeText, Field(max_length=255)] | None, BeforeValidator(_blank_to_none)
-]
-OptionalCity = Annotated[
-    Annotated[SafeText, Field(max_length=100)] | None, BeforeValidator(_blank_to_none)
-]
+OptionalAddress = Annotated[Annotated[SafeText, Field(max_length=255)] | None, BlankToNone]
+OptionalCity = Annotated[Annotated[SafeText, Field(max_length=100)] | None, BlankToNone]
 
 _ALLOW_DUPLICATE = Field(
     default=False,
