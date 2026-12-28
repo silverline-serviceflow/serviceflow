@@ -59,7 +59,7 @@
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Record a request; `422 DEVICE_CUSTOMER_MISMATCH` if the device belongs to someone else |
-| `GET` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests; filter by `request_status` or complete `request_number` |
+| `GET` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests; filter by `search`, `request_status`, `service_category`, `date_from`, `date_to` or complete `request_number` |
 | `GET` | `/api/v1/service-requests/{request_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one request |
 | `GET` | `/api/v1/service-requests/{request_id}/status` | `MANAGER`, `FRONT_DESK` | Retrieve only the current status |
 | `GET` | `/api/v1/customers/{customer_id}/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests of one customer |
@@ -91,6 +91,15 @@ Proposed transitions, awaiting team confirmation:
 | `COMPLETED` | `CLOSED` |
 
 Technicians with an active assignment can change a job to `IN_PROGRESS`, `ON_HOLD` or `COMPLETED`. The backend service writes `job_status_history`, so a database trigger must not write it too.
+
+### Search & Service History (`M4-08`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/service-jobs` | `MANAGER`, `FRONT_DESK` | Paginated jobs; filter by `search`, `current_status`, `job_type`, `technician_id`, `date_from`, `date_to` |
+| `GET` | `/api/v1/customers/{customer_id}/service-history` | `MANAGER`, `FRONT_DESK` | Paginated requests of one customer, each with its jobs |
+| `GET` | `/api/v1/devices/{device_id}/service-history` | `MANAGER`, `FRONT_DESK` | Paginated requests of one device, each with its jobs |
+
+`search` on requests and jobs matches part of a request or job number, the customer's name, code or phone number, or the device's serial number/IMEI. Dates are UTC and apply to `requested_at` for requests and `received_at` for jobs.
 
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |

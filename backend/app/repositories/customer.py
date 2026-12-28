@@ -15,7 +15,8 @@ def _has_phone(phones: set[str]) -> ColumnElement[bool]:
     return or_(Customer.phone_primary.in_(phones), Customer.phone_secondary.in_(phones))
 
 
-def _matches_text(query: str) -> ColumnElement[bool]:
+def matches_customer(query: str) -> ColumnElement[bool]:
+    """Match part of a customer's name, code or phone number."""
     conditions = [
         Customer.full_name.icontains(query, autoescape=True),
         Customer.customer_code.icontains(query, autoescape=True),
@@ -58,7 +59,7 @@ class CustomerRepository:
         """Return one page of matching customers and the total match count."""
         conditions = []
         if query:
-            conditions.append(_matches_text(query))
+            conditions.append(matches_customer(query))
         if phone:
             conditions.append(_has_phone(equivalent_phones(phone)))
 

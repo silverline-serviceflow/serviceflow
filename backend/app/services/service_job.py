@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BusinessRuleError, ForbiddenError, NotFoundError
 from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob
+from app.models.service_request import ServiceCategory
 from app.repositories.service_job import ServiceJobRepository
 from app.schemas.service_job import JobStatusUpdate, ServiceJobCreate
 from app.services.service_request import ServiceRequestService
@@ -123,8 +124,32 @@ class ServiceJobService:
     ) -> tuple[list[ServiceJob], int]:
         """List the jobs created from an existing request."""
         self._requests.get(request_id)
-        return self._jobs.list_for_request(
-            request_id, offset=(page - 1) * page_size, limit=page_size
+        return self._jobs.search(
+            request_id=request_id, offset=(page - 1) * page_size, limit=page_size
+        )
+
+    def search(
+        self,
+        *,
+        query: str | None,
+        status: JobStatus | None,
+        job_type: ServiceCategory | None,
+        technician_id: UUID | None,
+        received_from: datetime | None,
+        received_before: datetime | None,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[ServiceJob], int]:
+        """Search jobs by text and/or exact filters."""
+        return self._jobs.search(
+            query=query,
+            status=status,
+            job_type=job_type,
+            technician_id=technician_id,
+            received_from=received_from,
+            received_before=received_before,
+            offset=(page - 1) * page_size,
+            limit=page_size,
         )
 
     def _record(

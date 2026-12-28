@@ -1,13 +1,15 @@
-"""Staff-only job card and job status endpoints (M4-04, M4-06)."""
+"""Staff-only job card and job status endpoints (M4-04, M4-06, M4-08)."""
 
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.api.dependencies import DbSessionDep, require_permissions, require_roles
-from app.api.query_params import PaginationDep
+from app.api.query_params import DateRangeDep, PaginationDep, PaginationParams, SearchQueryDep
 from app.core.rbac import Permission, StaffRole, has_all_permissions
+from app.models.service_job import JobStatus, ServiceJob
+from app.models.service_request import ServiceCategory
 from app.repositories.staff_users import StaffUserRecord
 from app.schemas.common import PaginatedResponse
 from app.schemas.service_job import (
@@ -36,6 +38,18 @@ JobStatusUpdaterDep = Annotated[
 ]
 
 
+def _to_page(
+    result: tuple[list[ServiceJob], int], pagination: PaginationParams
+) -> PaginatedResponse[ServiceJobResponse]:
+    jobs, total = result
+    return PaginatedResponse.create(
+        items=[ServiceJobResponse.model_validate(job) for job in jobs],
+        total=total,
+        page=pagination.page,
+        page_size=pagination.page_size,
+    )
+
+
 @router.post(
     "/service-requests/{request_id}/jobs",
     response_model=ServiceJobResponse,
@@ -62,15 +76,44 @@ def list_request_jobs(
     pagination: PaginationDep,
 ) -> PaginatedResponse[ServiceJobResponse]:
     """List the jobs created from one request, newest first."""
-    jobs, total = service.list_for_request(
+    result = service.list_for_request(
         request_id, page=pagination.page, page_size=pagination.page_size
     )
-    return PaginatedResponse.create(
-        items=[ServiceJobResponse.model_validate(job) for job in jobs],
-        total=total,
+    return _to_page(result, pagination)
+
+
+@router.get(
+    "/service-jobs",
+    response_model=PaginatedResponse[ServiceJobResponse],
+    dependencies=[JOB_READERS],
+)
+def list_service_jobs(
+    service: ServiceJobServiceDep,
+    pagination: PaginationDep,
+    search: SearchQueryDep,
+    date_range: DateRangeDep,
+    current_status: Annotated[JobStatus | None, Query()] = None,
+    job_type: Annotated[ServiceCategory | None, Query()] = None,
+    technician_id: Annotated[
+        UUID | None, Query(description="Jobs with a current or completed assignment.")
+    ] = None,
+) -> PaginatedResponse[ServiceJobResponse]:
+    """List jobs, newest first. Dates apply to when the job was received.
+
+    Search by job or request number, customer name, code or phone, or device serial number/IMEI.
+    """
+    received_from, received_before = date_range.to_utc_bounds()
+    result = service.search(
+        query=search,
+        status=current_status,
+        job_type=job_type,
+        technician_id=technician_id,
+        received_from=received_from,
+        received_before=received_before,
         page=pagination.page,
         page_size=pagination.page_size,
     )
+    return _to_page(result, pagination)
 
 
 @router.get("/service-jobs/{job_id}", response_model=ServiceJobResponse, dependencies=[JOB_READERS])

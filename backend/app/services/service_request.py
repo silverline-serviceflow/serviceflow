@@ -1,11 +1,12 @@
 """Service request business rules and transaction handling."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessRuleError, NotFoundError
-from app.models.service_request import RequestStatus, ServiceRequest
+from app.models.service_request import RequestStatus, ServiceCategory, ServiceRequest
 from app.repositories.service_request import ServiceRequestRepository
 from app.schemas.service_request import ServiceRequestCreate
 from app.services.customer import CustomerService
@@ -79,14 +80,22 @@ class ServiceRequestService:
     def search(
         self,
         *,
+        query: str | None,
         request_status: RequestStatus | None,
+        category: ServiceCategory | None,
+        requested_from: datetime | None,
+        requested_before: datetime | None,
         request_number: str | None,
         page: int,
         page_size: int,
     ) -> tuple[list[ServiceRequest], int]:
-        """List requests, optionally by status or exact request number."""
+        """Search requests by text and/or exact filters."""
         return self._requests.search(
+            query=query,
             status=request_status,
+            category=category,
+            requested_from=requested_from,
+            requested_before=requested_before,
             request_number=request_number,
             offset=(page - 1) * page_size,
             limit=page_size,

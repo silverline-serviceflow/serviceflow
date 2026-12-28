@@ -6,9 +6,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 
 from app.api.dependencies import DbSessionDep, ServiceIntakeDep, require_permissions, require_roles
-from app.api.query_params import PaginationDep, PaginationParams
+from app.api.query_params import DateRangeDep, PaginationDep, PaginationParams, SearchQueryDep
 from app.core.rbac import Permission, StaffRole
-from app.models.service_request import RequestStatus, ServiceRequest
+from app.models.service_request import RequestStatus, ServiceCategory, ServiceRequest
 from app.schemas.common import PaginatedResponse
 from app.schemas.fields import SafeText
 from app.schemas.service_request import (
@@ -61,13 +61,24 @@ def create_service_request(
 def list_service_requests(
     service: ServiceRequestServiceDep,
     pagination: PaginationDep,
+    search: SearchQueryDep,
+    date_range: DateRangeDep,
     request_status: Annotated[RequestStatus | None, Query()] = None,
+    service_category: Annotated[ServiceCategory | None, Query()] = None,
     request_number: Annotated[
         SafeText | None, Query(max_length=30, description="Complete request number.")
     ] = None,
 ) -> PaginatedResponse[ServiceRequestResponse]:
-    """List service requests, newest first."""
+    """List service requests, newest first.
+
+    Search by request number, customer name, code or phone, or device serial number/IMEI.
+    """
+    requested_from, requested_before = date_range.to_utc_bounds()
     result = service.search(
+        query=search,
+        category=service_category,
+        requested_from=requested_from,
+        requested_before=requested_before,
         request_status=request_status,
         request_number=request_number.strip().upper() if request_number else None,
         page=pagination.page,
