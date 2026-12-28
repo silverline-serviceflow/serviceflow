@@ -12,10 +12,12 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
+    get_assignment_repository,
     get_audit_log_repository,
     get_availability_repository,
     get_current_active_user,
     get_failed_login_tracker_dep,
+    get_job_workflow_gateway,
     get_login_rate_limiter_dep,
     get_role_repository,
     get_skill_repository,
@@ -36,6 +38,10 @@ from app.db.session import get_db_session
 from app.main import create_application
 from app.models.domain import technician, technician_assignment
 from app.models.security import AppUser
+from app.repositories.assignments import (
+    InMemoryAssignmentRepository,
+    InMemoryJobWorkflowGateway,
+)
 from app.repositories.availability import InMemoryAvailabilityRepository
 from app.repositories.skills import InMemorySkillRepository
 from app.repositories.staff_users import (
@@ -121,6 +127,18 @@ def availability_repo() -> InMemoryAvailabilityRepository:
 
 
 @pytest.fixture()
+def assignment_repo() -> InMemoryAssignmentRepository:
+    """Isolated in-memory technician assignment repository per test."""
+    return InMemoryAssignmentRepository()
+
+
+@pytest.fixture()
+def job_gateway() -> InMemoryJobWorkflowGateway:
+    """Isolated in-memory job workflow gateway per test."""
+    return InMemoryJobWorkflowGateway()
+
+
+@pytest.fixture()
 def token_revocation_store() -> InMemoryTokenRevocationStore:
     """Isolated token revocation store per test."""
     return InMemoryTokenRevocationStore()
@@ -193,6 +211,8 @@ def client(
     technician_repo: InMemoryTechnicianRepository,
     skill_repo: InMemorySkillRepository,
     availability_repo: InMemoryAvailabilityRepository,
+    assignment_repo: InMemoryAssignmentRepository,
+    job_gateway: InMemoryJobWorkflowGateway,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -206,6 +226,8 @@ def client(
     app.dependency_overrides[get_technician_repository] = lambda: technician_repo
     app.dependency_overrides[get_skill_repository] = lambda: skill_repo
     app.dependency_overrides[get_availability_repository] = lambda: availability_repo
+    app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
+    app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
