@@ -1,16 +1,24 @@
 """Completion, final cost, handover and closing tests (M4-07). See README for PostgreSQL."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, select
+from sqlalchemy import Table, insert, select, text
 from sqlalchemy.engine import Engine
 
 from app.core.rbac import StaffRole
-from app.models.domain import payment
+from app.models.domain import (
+    part,
+    part_issue,
+    part_issue_item,
+    part_request,
+    part_request_item,
+    payment,
+    stock_location,
+)
 from app.models.security import AuditLog
 from tests.conftest import JOBS, USER_ID, change_status, sign_in
 
@@ -46,6 +54,54 @@ def pay(engine: Engine) -> Callable[..., None]:
             )
 
     return _pay
+
+
+@pytest.fixture()
+def issue_part(engine: Engine) -> Iterator[Callable[[str, str], UUID]]:
+    """Issue three units of a part for a job. M6 owns the parts API."""
+
+    def _issue(job_id: str, technician_id: str) -> UUID:
+        with engine.begin() as connection:
+
+            def add(table: Table, **values: object) -> UUID:
+                key = next(iter(table.primary_key))
+                return connection.scalar(insert(table).values(values).returning(key))
+
+            part_id = add(
+                part, sku="LCD-1", part_name="Display", unit_of_measure="PCS", reorder_level=0
+            )
+            shop_id = add(stock_location, location_name="Shop", location_type="SHOP")
+            request_id = add(
+                part_request,
+                job_id=job_id,
+                requested_by_technician_id=technician_id,
+                request_status="APPROVED",
+            )
+            request_item_id = add(
+                part_request_item,
+                part_request_id=request_id,
+                part_id=part_id,
+                requested_quantity=3,
+                approved_quantity=3,
+                item_status="APPROVED",
+            )
+            issue_id = add(
+                part_issue,
+                part_request_id=request_id,
+                issued_to_technician_id=technician_id,
+                source_location_id=shop_id,
+                issued_by_user_id=USER_ID,
+            )
+            return add(
+                part_issue_item,
+                part_issue_id=issue_id,
+                request_item_id=request_item_id,
+                issued_quantity=3,
+            )
+
+    yield _issue
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE part, stock_location CASCADE"))
 
 
 # --- Authorization and validation (no database needed) ---
@@ -156,6 +212,36 @@ def test_manager_can_lower_the_cost_to_close(
         (USER_ID, {"final_cost": None}, {"final_cost": "1500.00"}),
         (USER_ID, {"final_cost": "1500.00"}, {"final_cost": "1000.00"}),
     ]
+
+
+def test_issued_parts_must_be_reconciled_before_closing(
+    manager: TestClient,
+    new_job: Callable[..., str],
+    assign: Callable[..., str],
+    issue_part: Callable[[str, str], UUID],
+) -> None:
+    job_id = new_job("COMPLETED")
+    issue_item_id = issue_part(job_id, assign(job_id))
+
+    def write_off(quantity: int) -> None:
+        body = {
+            "issue_item_id": str(issue_item_id),
+            "adjustment_quantity": quantity,
+            "discrepancy_type": "LOST",
+            "reason": "Missing after the repair",
+        }
+        response = manager.post("/api/v1/parts-reconciliation/discrepancies", json=body)
+        assert response.status_code == 201, response.text
+
+    blocked = (409, "JOB_CLOSURE_BLOCKED_UNRECONCILED_PARTS")
+    assert outcome(change_status(manager, job_id, "CLOSED")) == blocked
+    write_off(2)
+    assert outcome(change_status(manager, job_id, "CLOSED")) == blocked
+    assert manager.get(f"{JOBS}/{job_id}").json()["current_status"] == "COMPLETED"
+    # Parts on one job do not hold up another.
+    assert change_status(manager, new_job("COMPLETED"), "CLOSED").status_code == 200
+    write_off(1)
+    assert change_status(manager, job_id, "CLOSED").json()["current_status"] == "CLOSED"
 
 
 def test_front_desk_records_one_handover(manager: TestClient, new_job: Callable[..., str]) -> None:

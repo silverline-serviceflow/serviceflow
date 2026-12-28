@@ -112,7 +112,7 @@ Both can only be recorded while a job is `COMPLETED` (`422 JOB_NOT_COMPLETED`).
 Proposed rules for `PATCH /api/v1/service-jobs/{job_id}/status`, awaiting team confirmation:
 
 - **`COMPLETED`** needs a diagnosis with `work_performed` (`422 WORK_NOT_RECORDED`).
-- **`CLOSED`** needs a final cost, `COMPLETED` payments that cover it, and a handover (`422 JOB_NOT_READY_TO_CLOSE`, with the reasons in `detail`). The parts reconciliation check will be added when `M6-08` is merged.
+- **`CLOSED`** needs a final cost, `COMPLETED` payments that cover it, and a handover (`422 JOB_NOT_READY_TO_CLOSE`, with the reasons in `detail`). Every issued part must then be used, returned or written off (`409 JOB_CLOSURE_BLOCKED_UNRECONCILED_PARTS`).
 
 ### Search & Service History (`M4-08`)
 | Method | Path | Auth | Purpose |

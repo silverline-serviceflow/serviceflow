@@ -10,8 +10,10 @@ from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob
 from app.models.service_request import ServiceCategory
 from app.repositories.diagnosis import DiagnosisRepository
+from app.repositories.parts_reconciliation import SqlAlchemyPartsReconciliationRepository
 from app.repositories.service_job import ServiceJobRepository
 from app.schemas.service_job import JobStatusUpdate, ServiceJobCreate
+from app.services.parts_reconciliation import PartsReconciliationService
 from app.services.service_request import ServiceRequestService
 
 # Agreed workflow: section 8.1 of the database design, plus CREATED to CANCELLED.
@@ -43,6 +45,7 @@ class ServiceJobService:
         self._jobs = ServiceJobRepository(session)
         self._diagnoses = DiagnosisRepository(session)
         self._requests = ServiceRequestService(session)
+        self._parts = PartsReconciliationService(SqlAlchemyPartsReconciliationRepository(session))
 
     def create(
         self, request_id: UUID, data: ServiceJobCreate, created_by_user_id: UUID
@@ -124,11 +127,12 @@ class ServiceJobService:
             missing.append(f"{job.final_cost - paid:.2f} is still unpaid")
         if self._jobs.get_handover(job.job_id) is None:
             missing.append("the handover is not recorded")
-        # Add the parts reconciliation check here once M6-08 is merged.
         if missing:
             raise BusinessRuleError(
                 f"This job cannot be closed: {'; '.join(missing)}.", code="JOB_NOT_READY_TO_CLOSE"
             )
+        # Checked last because it locks the issued parts until the job is closed.
+        self._parts.assert_job_reconciled_for_closure(job_id=job.job_id)
 
     def lock(self, job_id: UUID) -> ServiceJob:
         """Return a job and hold its row, so simultaneous changes apply one at a time."""
