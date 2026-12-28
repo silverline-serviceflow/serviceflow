@@ -12,8 +12,8 @@ import {
 
 const roles = [
   { label: "Manager", username: "rohan.wijesinghe", href: "/dashboard" },
-  { label: "Technician", username: "kasun.perera", href: "/technician-my-day-mobile" },
-  { label: "Front Desk", username: "dilani.mendis", href: "/front-desk-dashboard" },
+  { label: "Technician", username: "kasun.perera", href: "/dashboard" },
+  { label: "Front Desk", username: "dilani.mendis", href: "/dashboard" },
 ];
 
 const steps = [

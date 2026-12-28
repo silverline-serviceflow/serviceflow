@@ -95,15 +95,9 @@ export function clearAuthSession(): void {
 }
 
 export function getDashboardRouteForRoles(roles: StaffRole[]): string {
-  if (roles.includes("MANAGER")) {
-    return "/dashboard";
-  }
-  if (roles.includes("TECHNICIAN")) {
-    return "/technician-my-day-mobile";
-  }
-  if (roles.includes("FRONT_DESK")) {
-    return "/front-desk-dashboard";
-  }
+  // All three roles land on the existing /dashboard route until M2-04 (KAN-108)
+  // adds role-specific dashboard views inside /dashboard.
+  void roles;
   return "/dashboard";
 }
 
