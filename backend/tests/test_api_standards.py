@@ -157,6 +157,7 @@ def test_pagination_sorting_and_filtering_defaults_and_custom_values(
     [
         {"page": 0},
         {"page": -1},
+        {"page": 1_000_001},
         {"page_size": 0},
         {"page_size": 101},
         {"sort_order": "sideways"},
@@ -192,6 +193,16 @@ def test_create_sort_dependency_validates_configuration() -> None:
 # ---------------------------------------------------------------------------
 # KAN-189: Date range & search filtering conventions
 # ---------------------------------------------------------------------------
+def test_date_range_rejects_last_representable_date(test_settings: Settings) -> None:
+    app = _build_standards_test_app(test_settings)
+    with TestClient(app) as client:
+        rejected = client.get("/api/v1/probe/items", params={"date_to": "9999-12-31"})
+        accepted = client.get("/api/v1/probe/items", params={"date_to": "9999-12-30"})
+    assert rejected.status_code == 400
+    assert rejected.json()["code"] == "INVALID_DATE_RANGE"
+    assert accepted.status_code == 200
+
+
 def test_date_range_rejects_inverted_bounds_and_computes_utc_bounds(
     test_settings: Settings,
 ) -> None:
