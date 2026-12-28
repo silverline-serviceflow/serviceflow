@@ -8,6 +8,11 @@ const fonts = [
   "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block",
 ];
 
+/**
+ * Loads the v6 Stitch stylesheet and fonts for dashboard routes.
+ * Note: DashboardShell remains available in @/components/layout/dashboard-shell
+ * for routes that do not render their own full-page v6 sidebar shell.
+ */
 export default function DashboardLayout({
   children,
 }: Readonly<{

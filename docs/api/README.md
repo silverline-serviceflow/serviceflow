@@ -38,6 +38,77 @@
 | `PATCH` | `/api/v1/users/{user_id}/status` | `MANAGER` | Activate or deactivate staff account |
 | `PUT` | `/api/v1/users/{user_id}/roles` | `MANAGER` | Assign approved roles (`MANAGER`, `TECHNICIAN`, `FRONT_DESK`) |
 
+### Customer Records (`M4-01`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/customers` | `MANAGER`, `FRONT_DESK` | Record a customer; `409 POSSIBLE_DUPLICATE_CUSTOMER` unless `allow_duplicate_phone` is `true` |
+| `GET` | `/api/v1/customers` | `MANAGER`, `FRONT_DESK` | Paginated customers; filter by `search` or complete `phone` |
+| `GET` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one customer |
+| `PATCH` | `/api/v1/customers/{customer_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied contact details |
+
+### Customer Devices (`M4-02`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/customers/{customer_id}/devices` | `MANAGER`, `FRONT_DESK` | Record a device; `409 DEVICE_ALREADY_RECORDED` if the serial/IMEI exists |
+| `GET` | `/api/v1/customers/{customer_id}/devices` | `MANAGER`, `FRONT_DESK` | Paginated devices of one customer |
+| `GET` | `/api/v1/devices` | `MANAGER`, `FRONT_DESK` | Paginated devices; filter by `search` or complete `serial_imei` |
+| `GET` | `/api/v1/devices/{device_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one device |
+| `PATCH` | `/api/v1/devices/{device_id}` | `MANAGER`, `FRONT_DESK` | Update the supplied details; the owner cannot change |
+
+### Service Requests (`M4-03`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Record a request; `422 DEVICE_CUSTOMER_MISMATCH` if the device belongs to someone else |
+| `GET` | `/api/v1/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests; filter by `search`, `request_status`, `service_category`, `date_from`, `date_to` or complete `request_number` |
+| `GET` | `/api/v1/service-requests/{request_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one request |
+| `GET` | `/api/v1/service-requests/{request_id}/status` | `MANAGER`, `FRONT_DESK` | Retrieve only the current status |
+| `GET` | `/api/v1/customers/{customer_id}/service-requests` | `MANAGER`, `FRONT_DESK` | Paginated requests of one customer |
+
+### Request Review & Job Cards (`M4-04`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `PATCH` | `/api/v1/service-requests/{request_id}/status` | `MANAGER` | Mark a request under review, rejected or cancelled; `422 INVALID_REQUEST_STATUS` if not allowed |
+| `POST` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER` | Create a job card and mark the request converted |
+| `GET` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER`, `FRONT_DESK` | Paginated jobs of one request |
+| `GET` | `/api/v1/service-jobs/{job_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one job card |
+
+### Job Status & History (`M4-06`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `PATCH` | `/api/v1/service-jobs/{job_id}/status` | `MANAGER`, assigned `TECHNICIAN` | Change the status with an optional `change_note`; `422 INVALID_JOB_STATUS` if the change is not allowed |
+| `GET` | `/api/v1/service-jobs/{job_id}/status-history` | `MANAGER`, `FRONT_DESK` | Paginated status changes, newest first |
+
+Allowed transitions, agreed by the team:
+
+| From | To |
+| --- | --- |
+| `CREATED` | `AWAITING_CUSTOMER_APPROVAL`, `APPROVED`, `CANCELLED` |
+| `AWAITING_CUSTOMER_APPROVAL` | `APPROVED`, `CANCELLED` |
+| `APPROVED` | `ASSIGNED`, `CANCELLED` |
+| `ASSIGNED` | `IN_PROGRESS`, `CANCELLED` |
+| `IN_PROGRESS` | `ON_HOLD`, `COMPLETED` |
+| `ON_HOLD` | `IN_PROGRESS`, `CANCELLED` |
+| `COMPLETED` | `CLOSED` |
+
+Technicians with an active assignment can change a job to `IN_PROGRESS`, `ON_HOLD` or `COMPLETED`. The backend service writes `job_status_history`, so a database trigger must not write it too.
+
+### Diagnosis & Work Performed (`M4-05`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/service-jobs/{job_id}/diagnosis` | Assigned `TECHNICIAN` | Record findings, with optional `recommended_action`, `work_performed` and `notes`; `403 JOB_NOT_ASSIGNED`, `422 JOB_FINISHED` for cancelled or closed jobs |
+| `GET` | `/api/v1/service-jobs/{job_id}/diagnosis` | `MANAGER`, assigned `TECHNICIAN` | Paginated records, newest first |
+
+A job can have several records. Records cannot be edited; add a new one to correct or update findings. The server sets the technician and time.
+
+### Search & Service History (`M4-08`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/service-jobs` | `MANAGER`, `FRONT_DESK` | Paginated jobs; filter by `search`, `current_status`, `job_type`, `technician_id`, `date_from`, `date_to` |
+| `GET` | `/api/v1/customers/{customer_id}/service-history` | `MANAGER`, `FRONT_DESK` | Paginated requests of one customer, each with its jobs |
+| `GET` | `/api/v1/devices/{device_id}/service-history` | `MANAGER`, `FRONT_DESK` | Paginated requests of one device, each with its jobs |
+
+`search` on requests and jobs matches part of a request or job number, the customer's name, code or phone number, or the device's serial number/IMEI. Dates are UTC and apply to `requested_at` for requests and `received_at` for jobs.
+
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
