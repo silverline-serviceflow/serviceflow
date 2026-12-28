@@ -344,6 +344,87 @@ class TestSqlAlchemyAuditLogRepository:
         assert len(by_entity) == 1
         assert by_entity[0].action_type == "LOGIN_FAILED"
 
+    def test_record_with_commit_false_flushes_without_committing_and_rolls_back(
+        self,
+        tmp_path,
+    ) -> None:
+        db_file = tmp_path / "audit_tx.db"
+        engine = create_engine(
+            f"sqlite+pysqlite:///{db_file}",
+            connect_args={"check_same_thread": False},
+            future=True,
+        )
+
+        @event.listens_for(engine, "connect")
+        def _enable_fk(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(
+            bind=engine,
+            autoflush=False,
+            autocommit=False,
+            expire_on_commit=False,
+        )
+        try:
+            with factory() as seed_session:
+                role_repo = SqlAlchemyRoleRepository(seed_session)
+                for role_def in STANDARD_ROLE_DEFINITIONS:
+                    role_repo.ensure_role(role_def.role_name, role_def.description)
+                actor = SqlAlchemyStaffUserRepository(seed_session).create(
+                    full_name="Tx Manager",
+                    email="tx.mgr@silverline.example.com",
+                    username="tx.mgr",
+                    password_hash=hash_password(TEST_STAFF_PASSWORD),
+                    phone=None,
+                    roles=[StaffRole.MANAGER],
+                )
+
+            with factory() as tx_session:
+                audit_repo = SqlAlchemyAuditLogRepository(tx_session)
+                flushed = audit_repo.record(
+                    actor_user_id=actor.user_id,
+                    action_type="STOCK_ADJUSTED",
+                    entity_type="stock_movement",
+                    entity_id=uuid.uuid4(),
+                    new_values={"quantity_delta": "2.000"},
+                    commit=False,
+                )
+                assert flushed.audit_log_id is not None
+                assert len(audit_repo.list_entries(entity_type="stock_movement")) == 1
+
+                # Not independently committed — invisible to a separate session before commit.
+                with factory() as reader_session:
+                    other_repo = SqlAlchemyAuditLogRepository(reader_session)
+                    assert other_repo.list_entries(entity_type="stock_movement") == []
+
+                # Rollback discards the flushed audit row completely.
+                tx_session.rollback()
+                assert audit_repo.list_entries(entity_type="stock_movement") == []
+
+            # Explicit commit persists a flushed record durably.
+            with factory() as tx_session:
+                audit_repo = SqlAlchemyAuditLogRepository(tx_session)
+                audit_repo.record(
+                    actor_user_id=actor.user_id,
+                    action_type="STOCK_ADJUSTED",
+                    entity_type="stock_movement",
+                    entity_id=uuid.uuid4(),
+                    new_values={"quantity_delta": "3.000"},
+                    commit=False,
+                )
+                tx_session.commit()
+
+            with factory() as verify_session:
+                verify_repo = SqlAlchemyAuditLogRepository(verify_session)
+                entries = verify_repo.list_entries(entity_type="stock_movement")
+                assert len(entries) == 1
+                assert entries[0].new_values == {"quantity_delta": "3.000"}
+        finally:
+            engine.dispose()
+
 
 class TestEndToEndSqlAlchemyAuthAndAuditFlow:
     def test_full_auth_and_user_admin_lifecycle_persists_sanitized_audit_logs(
