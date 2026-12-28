@@ -32,6 +32,12 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.appointments import (
+    AppointmentRepository,
+    JobLookupGateway,
+    SqlAlchemyAppointmentRepository,
+    SqlAlchemyJobLookupGateway,
+)
 from app.repositories.assignments import (
     AssignmentRepository,
     JobWorkflowGateway,
@@ -69,6 +75,7 @@ from app.repositories.technicians import (
     SqlAlchemyTechnicianRepository,
     TechnicianRepository,
 )
+from app.services.appointments import AppointmentService
 from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
@@ -228,6 +235,16 @@ def get_availability_repository(db: DbSessionDep) -> AvailabilityRepository:
     return SqlAlchemyAvailabilityRepository(db)
 
 
+def get_appointment_repository(db: DbSessionDep) -> AppointmentRepository:
+    """Return the PostgreSQL SQLAlchemy appointment repository bound to the request session."""
+    return SqlAlchemyAppointmentRepository(db)
+
+
+def get_job_lookup_gateway(db: DbSessionDep) -> JobLookupGateway:
+    """Return the PostgreSQL read-only JobLookupGateway bound to `service_job`."""
+    return SqlAlchemyJobLookupGateway(db)
+
+
 def get_assignment_repository(db: DbSessionDep) -> AssignmentRepository:
     """Return the PostgreSQL SQLAlchemy assignment repository bound to the request session."""
     return SqlAlchemyAssignmentRepository(db)
@@ -263,6 +280,8 @@ AuditLogRepoDep = Annotated[AuditLogRepository, Depends(get_audit_log_repository
 TechnicianRepoDep = Annotated[TechnicianRepository, Depends(get_technician_repository)]
 SkillRepoDep = Annotated[SkillRepository, Depends(get_skill_repository)]
 AvailabilityRepoDep = Annotated[AvailabilityRepository, Depends(get_availability_repository)]
+AppointmentRepoDep = Annotated[AppointmentRepository, Depends(get_appointment_repository)]
+JobLookupGatewayDep = Annotated[JobLookupGateway, Depends(get_job_lookup_gateway)]
 AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
 JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
@@ -508,6 +527,26 @@ def get_availability_service(
 
 
 AvailabilityServiceDep = Annotated[AvailabilityService, Depends(get_availability_service)]
+
+
+def get_appointment_service(
+    appointment_repo: AppointmentRepoDep,
+    technician_repo: TechnicianRepoDep,
+    job_gateway: JobLookupGatewayDep,
+    availability_repo: AvailabilityRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> AppointmentService:
+    """Construct the request-scoped AppointmentService."""
+    return AppointmentService(
+        appointment_repo=appointment_repo,
+        technician_repo=technician_repo,
+        job_gateway=job_gateway,
+        availability_repo=availability_repo,
+        audit_repo=audit_repo,
+    )
+
+
+AppointmentServiceDep = Annotated[AppointmentService, Depends(get_appointment_service)]
 
 
 def get_assignment_service(
