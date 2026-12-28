@@ -20,12 +20,6 @@ VALID = {"job_type": "MOBILE_REPAIR", "service_mode": "IN_STORE"}
 
 
 @pytest.fixture()
-def manager(db_client: TestClient) -> TestClient:
-    sign_in(db_client, StaffRole.MANAGER)
-    return db_client
-
-
-@pytest.fixture()
 def new_request(manager: TestClient) -> Callable[[], str]:
     customer_id = new_customer(manager, "0770000001")
 

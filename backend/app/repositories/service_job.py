@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.domain import technician, technician_assignment
@@ -37,15 +37,20 @@ class ServiceJobRepository:
         """Load the latest row and lock it until the transaction ends."""
         return self._session.get(ServiceJob, job_id, with_for_update=True, populate_existing=True)
 
-    def is_assigned_to(self, job_id: UUID, user_id: UUID) -> bool:
-        """Return whether a staff user is a technician actively assigned to a job."""
-        condition = (
-            (technician_assignment.c.job_id == job_id)
-            & (technician_assignment.c.assignment_status == "ACTIVE")
-            & (technician_assignment.c.technician_id == technician.c.technician_id)
-            & (technician.c.user_id == user_id)
+    def assigned_technician_id(self, job_id: UUID, user_id: UUID) -> UUID | None:
+        """Return a staff user's technician ID if they are actively assigned to a job."""
+        return self._session.scalar(
+            select(technician.c.technician_id)
+            .join(
+                technician_assignment,
+                technician_assignment.c.technician_id == technician.c.technician_id,
+            )
+            .where(
+                technician_assignment.c.job_id == job_id,
+                technician_assignment.c.assignment_status == "ACTIVE",
+                technician.c.user_id == user_id,
+            )
         )
-        return bool(self._session.scalar(select(exists().where(condition))))
 
     def list_history(
         self, job_id: UUID, *, offset: int, limit: int

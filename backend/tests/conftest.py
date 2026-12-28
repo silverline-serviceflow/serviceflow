@@ -1,13 +1,13 @@
 """Shared pytest fixtures for the FastAPI backend test suite."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, insert, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -34,6 +34,7 @@ from app.core.security import (
 from app.db.base import Base
 from app.db.session import get_db_session
 from app.main import create_application
+from app.models.domain import technician, technician_assignment
 from app.models.security import AppUser
 from app.repositories.availability import InMemoryAvailabilityRepository
 from app.repositories.skills import InMemorySkillRepository
@@ -48,6 +49,21 @@ from app.repositories.technicians import InMemoryTechnicianRepository
 TEST_JWT_SECRET = "TestOnlyJwtSigningKey_9f8e7d6c5b4a3210_Silverline!"
 TEST_STAFF_PASSWORD = "StaffPass#2026!Secure"
 USER_ID = UUID(int=1)
+REQUESTS = "/api/v1/service-requests"
+JOBS = "/api/v1/service-jobs"
+
+# The shortest path from CREATED to each status.
+JOB_STATUS_PATHS = {
+    "CREATED": [],
+    "AWAITING_CUSTOMER_APPROVAL": ["AWAITING_CUSTOMER_APPROVAL"],
+    "APPROVED": ["APPROVED"],
+    "ASSIGNED": ["APPROVED", "ASSIGNED"],
+    "IN_PROGRESS": ["APPROVED", "ASSIGNED", "IN_PROGRESS"],
+    "ON_HOLD": ["APPROVED", "ASSIGNED", "IN_PROGRESS", "ON_HOLD"],
+    "COMPLETED": ["APPROVED", "ASSIGNED", "IN_PROGRESS", "COMPLETED"],
+    "CANCELLED": ["CANCELLED"],
+    "CLOSED": ["APPROVED", "ASSIGNED", "IN_PROGRESS", "COMPLETED", "CLOSED"],
+}
 
 
 @pytest.fixture()
@@ -275,3 +291,84 @@ def db_client(staff: TestClient, engine: Engine) -> TestClient:
 
     staff.app.dependency_overrides[get_db_session] = session
     return staff
+
+
+def change_status(client: TestClient, job_id: str, status: str | None, **fields: object):
+    """Send a job status change."""
+    return client.patch(f"{JOBS}/{job_id}/status", json={"new_status": status} | fields)
+
+
+@pytest.fixture()
+def manager(db_client: TestClient) -> TestClient:
+    """Database client signed in as a manager."""
+    sign_in(db_client, StaffRole.MANAGER)
+    return db_client
+
+
+@pytest.fixture()
+def new_job(manager: TestClient) -> Callable[..., str]:
+    """Create a job and move it to a status."""
+    customer_id = new_customer(manager, "0770000001")
+
+    def _create(status: str = "CREATED") -> str:
+        body = {
+            "customer_id": customer_id,
+            "service_category": "MOBILE_REPAIR",
+            "request_channel": "WALK_IN",
+            "reported_issue": "Cracked screen",
+        }
+        request_id = manager.post(REQUESTS, json=body).json()["request_id"]
+        job = {"job_type": "MOBILE_REPAIR", "service_mode": "IN_STORE"}
+        response = manager.post(f"{REQUESTS}/{request_id}/jobs", json=job)
+        assert response.status_code == 201, response.text
+        job_id = response.json()["job_id"]
+        for step in JOB_STATUS_PATHS[status]:
+            assert change_status(manager, job_id, step).status_code == 200
+        return job_id
+
+    return _create
+
+
+@pytest.fixture()
+def assign(engine: Engine) -> Iterator[Callable[..., str]]:
+    """Assign a job to a user's technician profile. M5 owns the assignment API."""
+
+    def _assign(job_id: str, status: str = "ACTIVE", user_id: UUID = USER_ID) -> str:
+        with Session(engine) as session:
+            if session.get(AppUser, user_id) is None:
+                name = f"staff.{user_id.int}"
+                session.add(
+                    AppUser(
+                        user_id=user_id,
+                        full_name=name,
+                        email=f"{name}@silverline.example.com",
+                        username=name,
+                        password_hash="unused",
+                    )
+                )
+                session.flush()
+            technician_id = session.scalar(
+                insert(technician)
+                .values(
+                    user_id=user_id,
+                    employee_code=f"T-{user_id.int}",
+                    employment_status="ACTIVE",
+                )
+                .returning(technician.c.technician_id)
+            )
+            session.execute(
+                insert(technician_assignment).values(
+                    job_id=job_id,
+                    technician_id=technician_id,
+                    assigned_by_user_id=USER_ID,
+                    assignment_role="PRIMARY",
+                    assignment_status=status,
+                )
+            )
+            session.commit()
+        return str(technician_id)
+
+    yield _assign
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE technician CASCADE"))
+        connection.execute(text("DELETE FROM app_user WHERE user_id <> :id"), {"id": USER_ID})

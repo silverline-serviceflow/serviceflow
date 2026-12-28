@@ -31,12 +31,6 @@ def ids(client: TestClient, url: str, key: str, **params: object) -> list[str]:
 
 
 @pytest.fixture()
-def manager(db_client: TestClient) -> TestClient:
-    sign_in(db_client, StaffRole.MANAGER)
-    return db_client
-
-
-@pytest.fixture()
 def intake(manager: TestClient) -> Callable[..., dict]:
     """Record a customer, their device and a request."""
 

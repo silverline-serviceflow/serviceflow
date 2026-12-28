@@ -8,6 +8,7 @@ from app.api.v1.endpoints.availability import router as availability_router
 from app.api.v1.endpoints.customers import router as customers_router
 from app.api.v1.endpoints.dashboards import router as dashboards_router
 from app.api.v1.endpoints.devices import router as devices_router
+from app.api.v1.endpoints.diagnoses import router as diagnoses_router
 from app.api.v1.endpoints.parts import router as parts_router
 from app.api.v1.endpoints.service_history import router as service_history_router
 from app.api.v1.endpoints.service_jobs import router as service_jobs_router
@@ -28,6 +29,7 @@ api_router.include_router(customers_router)
 api_router.include_router(devices_router)
 api_router.include_router(service_requests_router)
 api_router.include_router(service_jobs_router)
+api_router.include_router(diagnoses_router)
 api_router.include_router(service_history_router)
 api_router.include_router(dashboards_router)
 api_router.include_router(parts_router)
