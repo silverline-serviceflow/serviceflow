@@ -294,7 +294,7 @@ def test_migration_0003_metadata_and_single_alembic_head() -> None:
     script = ScriptDirectory.from_config(cfg)
 
     heads = script.get_heads()
-    assert heads == ["0003"]
+    assert len(heads) == 1
     rev_0003 = script.get_revision("0003")
     assert rev_0003 is not None
     assert rev_0003.down_revision == "0002"

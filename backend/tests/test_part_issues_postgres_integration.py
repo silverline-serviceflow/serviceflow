@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.orm import Session
@@ -404,9 +405,10 @@ def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
             }
         return rev, cols["source_location_id"], cols["destination_location_id"]
 
-    # 1. Confirm current migrated state is 0003 with nullable destination_location_id
+    # 1. Confirm the latest migrated state has nullable destination_location_id
     rev, src_null, dst_null = _inspect_state()
-    assert rev == "0003"
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert rev == head
     assert src_null == "NO"
     assert dst_null == "YES"
 
@@ -428,7 +430,7 @@ def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
     dispose_engine()
     alembic_command.upgrade(cfg, "head")
     rev_up, src_up, dst_up = _inspect_state()
-    assert rev_up == "0003"
+    assert rev_up == head
     assert src_up == "NO"
     assert dst_up == "YES"
 
@@ -466,7 +468,7 @@ def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
 
         # Schema, Alembic version, and NULL issue row must all remain completely intact
         rev_after, _, dst_after = _inspect_state()
-        assert rev_after == "0003"
+        assert rev_after == head
         assert dst_after == "YES"
         with get_session_factory()() as verify_session:
             still_present = verify_session.execute(
