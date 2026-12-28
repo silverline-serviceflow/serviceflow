@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
+    get_assigned_work_repository,
     get_assignment_repository,
     get_audit_log_repository,
     get_availability_repository,
@@ -38,6 +39,7 @@ from app.db.session import get_db_session
 from app.main import create_application
 from app.models.domain import technician, technician_assignment
 from app.models.security import AppUser
+from app.repositories.assigned_work import InMemoryAssignedWorkRepository
 from app.repositories.assignments import (
     InMemoryAssignmentRepository,
     InMemoryJobWorkflowGateway,
@@ -139,6 +141,12 @@ def job_gateway() -> InMemoryJobWorkflowGateway:
 
 
 @pytest.fixture()
+def assigned_work_repo() -> InMemoryAssignedWorkRepository:
+    """Isolated in-memory technician assigned work repository per test."""
+    return InMemoryAssignedWorkRepository()
+
+
+@pytest.fixture()
 def token_revocation_store() -> InMemoryTokenRevocationStore:
     """Isolated token revocation store per test."""
     return InMemoryTokenRevocationStore()
@@ -213,6 +221,7 @@ def client(
     availability_repo: InMemoryAvailabilityRepository,
     assignment_repo: InMemoryAssignmentRepository,
     job_gateway: InMemoryJobWorkflowGateway,
+    assigned_work_repo: InMemoryAssignedWorkRepository,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -228,6 +237,7 @@ def client(
     app.dependency_overrides[get_availability_repository] = lambda: availability_repo
     app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
     app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
+    app.dependency_overrides[get_assigned_work_repository] = lambda: assigned_work_repo
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker

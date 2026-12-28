@@ -32,6 +32,10 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.assigned_work import (
+    AssignedWorkRepository,
+    SqlAlchemyAssignedWorkRepository,
+)
 from app.repositories.assignments import (
     AssignmentRepository,
     JobWorkflowGateway,
@@ -59,6 +63,7 @@ from app.repositories.technicians import (
     SqlAlchemyTechnicianRepository,
     TechnicianRepository,
 )
+from app.services.assigned_work import AssignedWorkService
 from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
@@ -129,6 +134,11 @@ def get_job_workflow_gateway(db: DbSessionDep) -> JobWorkflowGateway:
     return SqlAlchemyJobWorkflowGateway(db)
 
 
+def get_assigned_work_repository(db: DbSessionDep) -> AssignedWorkRepository:
+    """Return the PostgreSQL SQLAlchemy assigned-work repository bound to the request session."""
+    return SqlAlchemyAssignedWorkRepository(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -156,6 +166,7 @@ SkillRepoDep = Annotated[SkillRepository, Depends(get_skill_repository)]
 AvailabilityRepoDep = Annotated[AvailabilityRepository, Depends(get_availability_repository)]
 AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
 JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
+AssignedWorkRepoDep = Annotated[AssignedWorkRepository, Depends(get_assigned_work_repository)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -277,6 +288,22 @@ def get_assignment_service(
 
 
 AssignmentServiceDep = Annotated[AssignmentService, Depends(get_assignment_service)]
+
+
+def get_assigned_work_service(
+    work_repo: AssignedWorkRepoDep,
+    technician_repo: TechnicianRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> AssignedWorkService:
+    """Construct the request-scoped AssignedWorkService."""
+    return AssignedWorkService(
+        work_repo=work_repo,
+        technician_repo=technician_repo,
+        audit_repo=audit_repo,
+    )
+
+
+AssignedWorkServiceDep = Annotated[AssignedWorkService, Depends(get_assigned_work_service)]
 
 
 def get_dashboard_service() -> DashboardService:
