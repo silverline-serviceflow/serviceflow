@@ -1,4 +1,4 @@
-"""Staff-only job card endpoints (M4-04)."""
+"""Staff-only job card and job status endpoints (M4-04, M4-06)."""
 
 from typing import Annotated
 from uuid import UUID
@@ -7,17 +7,21 @@ from fastapi import APIRouter, Depends, status
 
 from app.api.dependencies import DbSessionDep, require_permissions, require_roles
 from app.api.query_params import PaginationDep
-from app.core.rbac import Permission, StaffRole
+from app.core.rbac import Permission, StaffRole, has_all_permissions
 from app.repositories.staff_users import StaffUserRecord
 from app.schemas.common import PaginatedResponse
-from app.schemas.service_job import ServiceJobCreate, ServiceJobResponse
+from app.schemas.service_job import (
+    JobStatusHistoryResponse,
+    JobStatusUpdate,
+    ServiceJobCreate,
+    ServiceJobResponse,
+)
 from app.services.service_job import ServiceJobService
 
-# Technicians hold jobs:view for assigned jobs only, so they stay out until M5 adds assignments.
-router = APIRouter(
-    tags=["Service jobs"],
-    dependencies=[Depends(require_roles(StaffRole.MANAGER, StaffRole.FRONT_DESK))],
-)
+router = APIRouter(tags=["Service jobs"])
+
+# Technicians hold jobs:view for assigned jobs only. M5-06 gives them their own job list.
+JOB_READERS = Depends(require_roles(StaffRole.MANAGER, StaffRole.FRONT_DESK))
 
 
 def get_service_job_service(session: DbSessionDep) -> ServiceJobService:
@@ -27,6 +31,9 @@ def get_service_job_service(session: DbSessionDep) -> ServiceJobService:
 
 ServiceJobServiceDep = Annotated[ServiceJobService, Depends(get_service_job_service)]
 JobCreatorDep = Annotated[StaffUserRecord, Depends(require_permissions(Permission.JOBS_CREATE))]
+JobStatusUpdaterDep = Annotated[
+    StaffUserRecord, Depends(require_roles(StaffRole.MANAGER, StaffRole.TECHNICIAN))
+]
 
 
 @router.post(
@@ -45,7 +52,9 @@ def create_service_job(
 
 
 @router.get(
-    "/service-requests/{request_id}/jobs", response_model=PaginatedResponse[ServiceJobResponse]
+    "/service-requests/{request_id}/jobs",
+    response_model=PaginatedResponse[ServiceJobResponse],
+    dependencies=[JOB_READERS],
 )
 def list_request_jobs(
     request_id: UUID,
@@ -64,7 +73,41 @@ def list_request_jobs(
     )
 
 
-@router.get("/service-jobs/{job_id}", response_model=ServiceJobResponse)
+@router.get("/service-jobs/{job_id}", response_model=ServiceJobResponse, dependencies=[JOB_READERS])
 def get_service_job(job_id: UUID, service: ServiceJobServiceDep) -> ServiceJobResponse:
     """Return one job card."""
     return ServiceJobResponse.model_validate(service.get(job_id))
+
+
+@router.patch("/service-jobs/{job_id}/status", response_model=ServiceJobResponse)
+def change_job_status(
+    job_id: UUID,
+    data: JobStatusUpdate,
+    user: JobStatusUpdaterDep,
+    service: ServiceJobServiceDep,
+) -> ServiceJobResponse:
+    """Change a job's status. Technicians can only report progress on jobs assigned to them."""
+    can_update_all = has_all_permissions(user.roles, [Permission.JOBS_STATUS_UPDATE_ALL])
+    return ServiceJobResponse.model_validate(
+        service.change_status(job_id, data, user.user_id, assigned_only=not can_update_all)
+    )
+
+
+@router.get(
+    "/service-jobs/{job_id}/status-history",
+    response_model=PaginatedResponse[JobStatusHistoryResponse],
+    dependencies=[JOB_READERS],
+)
+def list_job_status_history(
+    job_id: UUID, service: ServiceJobServiceDep, pagination: PaginationDep
+) -> PaginatedResponse[JobStatusHistoryResponse]:
+    """List a job's status changes, newest first."""
+    entries, total = service.list_history(
+        job_id, page=pagination.page, page_size=pagination.page_size
+    )
+    return PaginatedResponse.create(
+        items=[JobStatusHistoryResponse.model_validate(entry) for entry in entries],
+        total=total,
+        page=pagination.page,
+        page_size=pagination.page_size,
+    )

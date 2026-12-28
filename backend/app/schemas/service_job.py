@@ -45,6 +45,15 @@ class ServiceJobCreate(BaseModel):
     notes: Annotated[Annotated[SafeText, Field(max_length=2000)] | None, BlankToNone] = None
 
 
+class JobStatusUpdate(BaseModel):
+    """A job status change with an optional reason."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    new_status: JobStatus
+    change_note: Annotated[Annotated[SafeText, Field(max_length=1000)] | None, BlankToNone] = None
+
+
 class ServiceJobResponse(BaseModel):
     """Job card returned to authorized staff."""
 
@@ -64,3 +73,17 @@ class ServiceJobResponse(BaseModel):
     target_completion_at: datetime | None
     completed_at: datetime | None
     notes: str | None
+
+
+class JobStatusHistoryResponse(BaseModel):
+    """One recorded job status change. The first entry has no previous status."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    history_id: UUID
+    job_id: UUID
+    changed_by_user_id: UUID
+    previous_status: JobStatus | None
+    new_status: JobStatus
+    change_note: str | None
+    changed_at: datetime

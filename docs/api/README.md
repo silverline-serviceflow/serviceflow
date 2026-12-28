@@ -72,6 +72,26 @@
 | `GET` | `/api/v1/service-requests/{request_id}/jobs` | `MANAGER`, `FRONT_DESK` | Paginated jobs of one request |
 | `GET` | `/api/v1/service-jobs/{job_id}` | `MANAGER`, `FRONT_DESK` | Retrieve one job card |
 
+### Job Status & History (`M4-06`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `PATCH` | `/api/v1/service-jobs/{job_id}/status` | `MANAGER`, assigned `TECHNICIAN` | Change the status with an optional `change_note`; `422 INVALID_JOB_STATUS` if the change is not allowed |
+| `GET` | `/api/v1/service-jobs/{job_id}/status-history` | `MANAGER`, `FRONT_DESK` | Paginated status changes, newest first |
+
+Proposed transitions, awaiting team confirmation:
+
+| From | To |
+| --- | --- |
+| `CREATED` | `AWAITING_CUSTOMER_APPROVAL`, `APPROVED`, `CANCELLED` |
+| `AWAITING_CUSTOMER_APPROVAL` | `APPROVED`, `CANCELLED` |
+| `APPROVED` | `ASSIGNED`, `CANCELLED` |
+| `ASSIGNED` | `IN_PROGRESS`, `CANCELLED` |
+| `IN_PROGRESS` | `ON_HOLD`, `COMPLETED` |
+| `ON_HOLD` | `IN_PROGRESS`, `CANCELLED` |
+| `COMPLETED` | `CLOSED` |
+
+Technicians with an active assignment can change a job to `IN_PROGRESS`, `ON_HOLD` or `COMPLETED`. The backend service writes `job_status_history`, so a database trigger must not write it too.
+
 ### Role-Specific Staff Dashboards (`M3-07`, Mock Data Initially)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
