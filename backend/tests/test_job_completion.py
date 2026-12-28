@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Table, insert, select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from app.core.rbac import StaffRole
 from app.models.domain import (
@@ -18,8 +19,10 @@ from app.models.domain import (
     part_request_item,
     payment,
     stock_location,
+    stock_movement,
 )
 from app.models.security import AuditLog
+from app.repositories.service_job import ServiceJobRepository
 from tests.conftest import JOBS, USER_ID, change_status, sign_in
 
 HANDOVER = {"received_by_name": "Nimal Perera", "outcome": "RESOLVED"}
@@ -242,6 +245,31 @@ def test_issued_parts_must_be_reconciled_before_closing(
     assert change_status(manager, new_job("COMPLETED"), "CLOSED").status_code == 200
     write_off(1)
     assert change_status(manager, job_id, "CLOSED").json()["current_status"] == "CLOSED"
+
+
+def test_changing_a_job_does_not_block_its_stock_movements(
+    new_job: Callable[..., str],
+    assign: Callable[..., str],
+    issue_part: Callable[[str, str], UUID],
+    engine: Engine,
+) -> None:
+    """Parts are locked before their job is referenced, so blocking here would deadlock closing."""
+    job_id = new_job("COMPLETED")
+    issue_item_id = issue_part(job_id, assign(job_id))
+    with Session(engine) as closing, engine.begin() as returning:
+        ServiceJobRepository(closing).get_for_update(UUID(job_id))
+        returning.execute(text("SET LOCAL lock_timeout = '2s'"))
+        returning.execute(
+            insert(stock_movement).values(
+                part_id=select(part.c.part_id).scalar_subquery(),
+                from_location_id=select(stock_location.c.stock_location_id).scalar_subquery(),
+                related_job_id=job_id,
+                issue_item_id=issue_item_id,
+                performed_by_user_id=USER_ID,
+                movement_type="ADJUSTMENT",
+                quantity=1,
+            )
+        )
 
 
 def test_front_desk_records_one_handover(manager: TestClient, new_job: Callable[..., str]) -> None:

@@ -36,8 +36,14 @@ class ServiceJobRepository:
         return self._session.get(ServiceJob, job_id)
 
     def get_for_update(self, job_id: UUID) -> ServiceJob | None:
-        """Load the latest row and lock it until the transaction ends."""
-        return self._session.get(ServiceJob, job_id, with_for_update=True, populate_existing=True)
+        """Load the latest row and lock it until the transaction ends.
+
+        ``key_share`` lets other tables still reference the job. Without it, closing a job
+        can deadlock with a parts return, which locks the part before referencing the job.
+        """
+        return self._session.get(
+            ServiceJob, job_id, with_for_update={"key_share": True}, populate_existing=True
+        )
 
     def get_handover(self, job_id: UUID) -> JobHandover | None:
         return self._session.scalar(select(JobHandover).where(JobHandover.job_id == job_id))
