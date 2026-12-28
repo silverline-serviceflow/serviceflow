@@ -1,6 +1,5 @@
 """Business logic for service job payment recording & summaries (M5-07 / KAN-323)."""
 
-import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -44,8 +43,6 @@ class PaymentService:
         self._payments = payment_repo
         self._jobs = job_gateway
         self._audit_repo = audit_repo
-        # Serializes overpayment checks when using the InMemory repository across threads.
-        self._mem_lock = threading.Lock()
 
     def _check_overpayment(self, job: JobCostSnapshot, additional_amount: Decimal) -> None:
         if job.final_cost is None:
@@ -80,7 +77,7 @@ class PaymentService:
                 code="INVALID_PAYMENT_STATUS",
             )
 
-        with self._mem_lock:
+        with self._payments.atomic():
             job = self._jobs.lock_job(job_id)
             if job is None:
                 self._jobs.rollback()
@@ -164,7 +161,10 @@ class PaymentService:
             raise NotFoundError("Service job not found.", code="SERVICE_JOB_NOT_FOUND")
 
         all_payments = self._payments.list_payments(job_id=job_id)
-        completed_total = self._payments.get_completed_total(job_id)
+        completed_total = sum(
+            (p.amount for p in all_payments if p.payment_status == PaymentStatus.COMPLETED),
+            ZERO_AMOUNT,
+        ).quantize(Decimal("0.01"))
         if job.final_cost is None:
             remaining: Decimal | None = None
             fully_paid = False
@@ -195,9 +195,26 @@ class PaymentService:
         client_ip: str | None = None,
     ) -> PaymentRecord:
         """Transition payment status preserving the full financial ledger."""
-        with self._mem_lock:
-            previous = self.get_payment(payment_id)
+        with self._payments.atomic():
+            initial = self._payments.get_by_id(payment_id)
+            if initial is None:
+                self._jobs.rollback()
+                raise NotFoundError("Payment record not found.", code="PAYMENT_NOT_FOUND")
+
+            # Lock service_job FIRST (same order as record_payment) to prevent deadlocks,
+            # then lock the payment row FOR UPDATE to prevent stale concurrent transitions.
+            job = self._jobs.lock_job(initial.job_id)
+            if job is None:
+                self._jobs.rollback()
+                raise NotFoundError("Service job not found.", code="SERVICE_JOB_NOT_FOUND")
+
+            previous = self._payments.lock_by_id(payment_id)
+            if previous is None:
+                self._jobs.rollback()
+                raise NotFoundError("Payment record not found.", code="PAYMENT_NOT_FOUND")
+
             if payment_status not in _PAYMENT_TRANSITIONS[previous.payment_status]:
+                self._jobs.rollback()
                 raise BusinessRuleError(
                     f"Cannot transition payment from {previous.payment_status} "
                     f"to {payment_status}.",
@@ -205,10 +222,12 @@ class PaymentService:
                 )
 
             if payment_status == PaymentStatus.COMPLETED:
-                job = self._jobs.lock_job(previous.job_id)
-                if job is None:
+                if job.current_status == JobStatus.CANCELLED:
                     self._jobs.rollback()
-                    raise NotFoundError("Service job not found.", code="SERVICE_JOB_NOT_FOUND")
+                    raise BusinessRuleError(
+                        "Cannot complete payments for a cancelled service job.",
+                        code="INVALID_JOB_STATUS",
+                    )
                 try:
                     self._check_overpayment(job, previous.amount)
                 except Exception:
@@ -231,6 +250,7 @@ class PaymentService:
                 transaction_reference=transaction_reference,
             )
             if updated is None:
+                self._jobs.rollback()
                 raise NotFoundError("Payment record not found.", code="PAYMENT_NOT_FOUND")
 
         if self._audit_repo is not None:

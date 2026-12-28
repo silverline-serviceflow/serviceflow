@@ -219,12 +219,13 @@ def test_concurrent_payments_prevent_overpayment(
     desk = seeded_staff_users["front_desk"]
     job_id = uuid.uuid4()
     payment_job_gateway.seed_job(job_id, JobStatus.COMPLETED, Decimal("5000.00"))
-    service = PaymentService(payment_repo=payment_repo, job_gateway=payment_job_gateway)
 
     workers = 4
     barrier = threading.Barrier(workers)
 
     def _pay(_: int) -> PaymentRecord | BusinessRuleError:
+        # Separate PaymentService per request, matching FastAPI Depends(get_payment_service).
+        service = PaymentService(payment_repo=payment_repo, job_gateway=payment_job_gateway)
         barrier.wait()
         try:
             return service.record_payment(
@@ -246,6 +247,73 @@ def test_concurrent_payments_prevent_overpayment(
     assert len(rejected) == workers - 1
     assert all(e.code == "PAYMENT_EXCEEDS_FINAL_COST" for e in rejected)
     assert payment_repo.get_completed_total(job_id) == Decimal("5000.00")
+
+
+def test_pending_to_completed_on_cancelled_job_rejected_and_concurrent_transitions_serialized(
+    payment_repo: InMemoryPaymentRepository,
+    payment_job_gateway: InMemoryPaymentJobGateway,
+    seeded_staff_users: dict[str, StaffUserRecord],
+) -> None:
+    manager = seeded_staff_users["manager"]
+    job_id = uuid.uuid4()
+    payment_job_gateway.seed_job(job_id, JobStatus.IN_PROGRESS, Decimal("3000.00"))
+    svc = PaymentService(payment_repo=payment_repo, job_gateway=payment_job_gateway)
+
+    pending = svc.record_payment(
+        actor=manager,
+        job_id=job_id,
+        amount=Decimal("3000.00"),
+        payment_method=PaymentMethod.BANK_TRANSFER,
+        payment_status=PaymentStatus.PENDING,
+    )
+    # Job is later cancelled -> completing the pending payment must be rejected.
+    payment_job_gateway.seed_job(job_id, JobStatus.CANCELLED, Decimal("3000.00"))
+    with pytest.raises(BusinessRuleError) as exc_info:
+        svc.update_payment_status(
+            actor=manager,
+            payment_id=pending.payment_id,
+            payment_status=PaymentStatus.COMPLETED,
+        )
+    assert exc_info.value.code == "INVALID_JOB_STATUS"
+
+    # Race 4 concurrent transitions across separate PaymentService instances on a valid job.
+    active_job = uuid.uuid4()
+    payment_job_gateway.seed_job(active_job, JobStatus.COMPLETED, Decimal("2000.00"))
+    pending_2 = svc.record_payment(
+        actor=manager,
+        job_id=active_job,
+        amount=Decimal("2000.00"),
+        payment_method=PaymentMethod.CARD,
+        payment_status=PaymentStatus.PENDING,
+    )
+    barrier = threading.Barrier(4)
+
+    def _transition(target: PaymentStatus) -> PaymentRecord | BusinessRuleError:
+        req_service = PaymentService(payment_repo=payment_repo, job_gateway=payment_job_gateway)
+        barrier.wait()
+        try:
+            return req_service.update_payment_status(
+                actor=manager,
+                payment_id=pending_2.payment_id,
+                payment_status=target,
+            )
+        except BusinessRuleError as exc:
+            return exc
+
+    targets = [
+        PaymentStatus.COMPLETED,
+        PaymentStatus.COMPLETED,
+        PaymentStatus.VOID,
+        PaymentStatus.FAILED,
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_transition, targets))
+
+    succeeded = [r for r in results if isinstance(r, PaymentRecord)]
+    errors = [r for r in results if isinstance(r, BusinessRuleError)]
+    assert len(succeeded) == 1
+    assert len(errors) == 3
+    assert all(e.code == "INVALID_PAYMENT_STATUS" for e in errors)
 
 
 # --- Live PostgreSQL 17 integration test (set RUN_DB_INTEGRATION_TESTS=1) ---

@@ -6,8 +6,10 @@ No schema or Alembic migration changes are required for M5-07.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -203,8 +205,14 @@ class SqlAlchemyPaymentJobGateway:
 class PaymentRepository(Protocol):
     """Persistence contract for service job payments (M5-07)."""
 
+    def atomic(self) -> contextlib.AbstractContextManager[None]:
+        """Return a context manager serializing in-memory multi-step checks (no-op in SQL)."""
+
     def get_by_id(self, payment_id: uuid.UUID) -> PaymentRecord | None:
         """Fetch a payment record by UUID."""
+
+    def lock_by_id(self, payment_id: uuid.UUID) -> PaymentRecord | None:
+        """Lock and fetch a payment record for the current transaction (`FOR UPDATE` in SQL)."""
 
     def list_payments(
         self,
@@ -246,10 +254,19 @@ class InMemoryPaymentRepository:
     """Thread-safe in-memory PaymentRepository for isolated unit and API tests."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._records: dict[uuid.UUID, PaymentRecord] = {}
 
+    @contextlib.contextmanager
+    def atomic(self) -> Iterator[None]:
+        with self._lock:
+            yield
+
     def get_by_id(self, payment_id: uuid.UUID) -> PaymentRecord | None:
+        with self._lock:
+            return self._records.get(payment_id)
+
+    def lock_by_id(self, payment_id: uuid.UUID) -> PaymentRecord | None:
         with self._lock:
             return self._records.get(payment_id)
 
@@ -356,8 +373,19 @@ class SqlAlchemyPaymentRepository:
     def __init__(self, db: Session) -> None:
         self._db = db
 
+    def atomic(self) -> contextlib.AbstractContextManager[None]:
+        # PostgreSQL serializes concurrent writes via SELECT ... FOR UPDATE row locks.
+        return contextlib.nullcontext()
+
     def get_by_id(self, payment_id: uuid.UUID) -> PaymentRecord | None:
         stmt = select(payment_table).where(payment_table.c.payment_id == payment_id)
+        row = self._db.execute(stmt).mappings().first()
+        return _row_to_record(row) if row is not None else None
+
+    def lock_by_id(self, payment_id: uuid.UUID) -> PaymentRecord | None:
+        stmt = (
+            select(payment_table).where(payment_table.c.payment_id == payment_id).with_for_update()
+        )
         row = self._db.execute(stmt).mappings().first()
         return _row_to_record(row) if row is not None else None
 
