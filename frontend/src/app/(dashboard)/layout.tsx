@@ -1,18 +1,24 @@
-import { Sidebar } from "@/components/layout/sidebar";
-import { Topbar } from "@/components/layout/topbar";
+import type { ReactNode } from "react";
+import "../stitch.css";
+
+const fonts = [
+  "https://fonts.googleapis.com/css2?family=Afacad+Flux:wght@600;700&display=swap",
+  "https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&display=swap",
+  "https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@500&display=swap",
+  "https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block",
+];
 
 export default function DashboardLayout({
   children,
 }: Readonly<{
-  children: React.ReactNode;
+  children: ReactNode;
 }>) {
   return (
-    <div className="flex min-h-screen">
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar />
-        <main className="flex-1 p-6">{children}</main>
-      </div>
-    </div>
+    <>
+      {fonts.map((href) => (
+        <link key={href} rel="stylesheet" href={href} precedence="default" />
+      ))}
+      {children}
+    </>
   );
 }
