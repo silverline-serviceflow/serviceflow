@@ -1,6 +1,7 @@
 """Live PostgreSQL 17 integration, migration, locking, and concurrency tests for M6-05."""
 
 import os
+import threading
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -11,8 +12,10 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, insert, select, text
+from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from alembic import command as alembic_command
@@ -48,6 +51,7 @@ from app.models.domain import (
     technician_assignment,
 )
 from app.models.security import AppUser, AuditLog, UserRole
+from app.models.service_job import JobStatus
 from app.repositories.part_issues import PartIssueItemDraft, SqlAlchemyPartIssueRepository
 from app.repositories.part_requests import (
     PartRequestItemDecisionDraft,
@@ -383,9 +387,13 @@ def _create_approved_request_pg17(
 
 
 def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
-    """Verify PG 17 migration 0003 nullability, clean 0003->0002->0003, and NULL-row safeguard."""
+    """Verify PG 17 migration 0003 nullability, clean head->0002->head, and NULL-row safeguard."""
     _assert_postgres_17()
     cfg = _alembic_config()
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    expected_head = heads[0]
 
     def _inspect_state() -> tuple[str, str, str]:
         with get_engine().connect() as conn:
@@ -404,13 +412,13 @@ def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
             }
         return rev, cols["source_location_id"], cols["destination_location_id"]
 
-    # 1. Confirm current migrated state is 0003 with nullable destination_location_id
+    # 1. Confirm current migrated state is at Alembic head with nullable destination_location_id
     rev, src_null, dst_null = _inspect_state()
-    assert rev == "0003"
+    assert rev == expected_head
     assert src_null == "NO"
     assert dst_null == "YES"
 
-    # 2. Verify clean downgrade 0003 -> 0002 and re-upgrade 0002 -> 0003 (no NULL rows present)
+    # 2. Verify clean downgrade head -> 0002 and re-upgrade 0002 -> head (no NULL rows present)
     dispose_engine()
     alembic_command.downgrade(cfg, "0002")
     rev_down, src_down, dst_down = _inspect_state()
@@ -428,7 +436,7 @@ def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
     dispose_engine()
     alembic_command.upgrade(cfg, "head")
     rev_up, src_up, dst_up = _inspect_state()
-    assert rev_up == "0003"
+    assert rev_up == expected_head
     assert src_up == "NO"
     assert dst_up == "YES"
 
@@ -466,7 +474,7 @@ def test_postgres17_migration_0003_nullability_and_safe_downgrade() -> None:
 
         # Schema, Alembic version, and NULL issue row must all remain completely intact
         rev_after, _, dst_after = _inspect_state()
-        assert rev_after == "0003"
+        assert rev_after == expected_head
         assert dst_after == "YES"
         with get_session_factory()() as verify_session:
             still_present = verify_session.execute(
@@ -783,3 +791,149 @@ def test_postgres17_m605_concurrent_issues_advisory_and_row_locking() -> None:
             ).scalar_one()
         assert Decimal(final_qty) == Decimal("0.000")
         assert mv_count == 2
+
+
+def test_postgres17_m605_job_status_validation_and_for_share_concurrency() -> None:
+    """Verify PG 17 FOR SHARE locking on service_job prevents concurrent completion races."""
+    with _isolated_pg17_fixture(opening_lnb=Decimal("10.000")) as env:
+        factory = get_session_factory()
+        job_id = env["job_id"]
+        part_lnb = env["part_lnb"]
+
+        with factory() as setup_session:
+            req_in_progress = _create_approved_request_pg17(
+                setup_session, env, qty_lnb=Decimal("2.000")
+            )
+            req_race = _create_approved_request_pg17(setup_session, env, qty_lnb=Decimal("2.000"))
+            item_in_progress = next(
+                i
+                for i in req_in_progress.items  # type: ignore[attr-defined]
+                if i.part_id == part_lnb.part_id  # type: ignore[attr-defined]
+            )
+            item_race = next(
+                i
+                for i in req_race.items  # type: ignore[attr-defined]
+                if i.part_id == part_lnb.part_id  # type: ignore[attr-defined]
+            )
+
+        # Scenario 1: While parts issuing transaction is open (paused in audit_callback),
+        # service_job is locked FOR SHARE: concurrent FOR UPDATE NOWAIT fails (blocking
+        # concurrent completion/closure), while FOR SHARE NOWAIT succeeds.
+        lock_acquired = threading.Event()
+        release_issue = threading.Event()
+        issue_errors: list[BaseException] = []
+
+        def _issue_with_pause() -> None:
+            try:
+                with factory() as issue_session:
+                    repo = SqlAlchemyPartIssueRepository(issue_session)
+
+                    def _pause_before_commit(_record) -> None:
+                        lock_acquired.set()
+                        assert release_issue.wait(timeout=10.0)
+
+                    repo.create(
+                        part_request_id=req_in_progress.part_request_id,  # type: ignore[attr-defined]
+                        issued_by_user_id=env["manager"].user_id,  # type: ignore[attr-defined]
+                        items=[
+                            PartIssueItemDraft(
+                                request_item_id=item_in_progress.request_item_id,
+                                issued_quantity=Decimal("2.000"),
+                            )
+                        ],
+                        audit_callback=_pause_before_commit,
+                    )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                issue_errors.append(exc)
+                lock_acquired.set()
+
+        t_issue = threading.Thread(target=_issue_with_pause, daemon=True)
+        t_issue.start()
+        assert lock_acquired.wait(timeout=10.0)
+
+        try:
+            # Concurrent FOR UPDATE NOWAIT (simulating job completion/closure) must be blocked
+            with factory() as updater_session:
+                with pytest.raises(OperationalError):
+                    updater_session.execute(
+                        select(service_job.c.job_id)
+                        .where(service_job.c.job_id == job_id)
+                        .with_for_update(nowait=True)
+                    )
+                updater_session.rollback()
+
+            # Concurrent FOR SHARE NOWAIT must succeed (proving shared, not exclusive, lock)
+            with factory() as reader_session:
+                shared_row = reader_session.execute(
+                    select(service_job.c.job_id)
+                    .where(service_job.c.job_id == job_id)
+                    .with_for_update(read=True, nowait=True)
+                ).one_or_none()
+                assert shared_row is not None
+                reader_session.rollback()
+        finally:
+            release_issue.set()
+            t_issue.join(timeout=10.0)
+
+        assert not issue_errors
+
+        # Scenario 2: Job completion transaction holds FOR UPDATE on service_job first;
+        # concurrent parts issue blocks on FOR SHARE, then sees COMPLETED after commit
+        # and rejects with JOB_NOT_ELIGIBLE_FOR_PART_ISSUE without deducting stock.
+        issue_started = threading.Event()
+        issue_finished = threading.Event()
+        race_outcome: list[BaseException] = []
+
+        with factory() as completion_session:
+            completion_session.execute(
+                select(service_job.c.job_id).where(service_job.c.job_id == job_id).with_for_update()
+            ).one()
+
+            def _issue_while_completing() -> None:
+                try:
+                    with factory() as race_session:
+                        issue_started.set()
+                        service = PartIssueService(SqlAlchemyPartIssueRepository(race_session))
+                        service.issue_parts(
+                            actor=env["manager"],  # type: ignore[arg-type]
+                            part_request_id=req_race.part_request_id,  # type: ignore[attr-defined]
+                            items=[
+                                PartIssueItemDraft(
+                                    request_item_id=item_race.request_item_id,
+                                    issued_quantity=Decimal("2.000"),
+                                )
+                            ],
+                        )
+                except BaseException as exc:
+                    race_outcome.append(exc)
+                finally:
+                    issue_finished.set()
+
+            t_race = threading.Thread(target=_issue_while_completing, daemon=True)
+            t_race.start()
+            assert issue_started.wait(timeout=5.0)
+            # Issue transaction must stay blocked while completion holds FOR UPDATE
+            assert not issue_finished.wait(timeout=0.3)
+
+            completion_session.execute(
+                update(service_job)
+                .where(service_job.c.job_id == job_id)
+                .values(current_status=JobStatus.COMPLETED.value, completed_at=datetime.now(UTC))
+            )
+            completion_session.commit()
+
+            t_race.join(timeout=10.0)
+
+        assert len(race_outcome) == 1
+        assert isinstance(race_outcome[0], BusinessRuleError)
+        assert race_outcome[0].code == "JOB_NOT_ELIGIBLE_FOR_PART_ISSUE"
+
+        # Verify SHOP balance reflects only Scenario 1 (10.000 - 2.000 = 8.000), not Scenario 2
+        with factory() as verify_session:
+            bal = verify_session.execute(
+                select(stock_balance.c.quantity_on_hand).where(
+                    stock_balance.c.part_id == part_lnb.part_id,  # type: ignore[attr-defined]
+                    stock_balance.c.stock_location_id == env["shop_id"],
+                )
+            ).scalar_one()
+            assert Decimal(bal) == Decimal("8.000")
