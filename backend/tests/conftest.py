@@ -12,12 +12,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
+    get_appointment_repository,
     get_assigned_work_repository,
     get_assignment_repository,
     get_audit_log_repository,
     get_availability_repository,
     get_current_active_user,
     get_failed_login_tracker_dep,
+    get_job_lookup_gateway,
     get_job_workflow_gateway,
     get_login_rate_limiter_dep,
     get_role_repository,
@@ -39,6 +41,10 @@ from app.db.session import get_db_session
 from app.main import create_application
 from app.models.domain import technician, technician_assignment
 from app.models.security import AppUser
+from app.repositories.appointments import (
+    InMemoryAppointmentRepository,
+    InMemoryJobLookupGateway,
+)
 from app.repositories.assigned_work import InMemoryAssignedWorkRepository
 from app.repositories.assignments import (
     InMemoryAssignmentRepository,
@@ -126,6 +132,18 @@ def skill_repo(technician_repo: InMemoryTechnicianRepository) -> InMemorySkillRe
 def availability_repo() -> InMemoryAvailabilityRepository:
     """Isolated in-memory technician availability repository per test."""
     return InMemoryAvailabilityRepository()
+
+
+@pytest.fixture()
+def appointment_repo() -> InMemoryAppointmentRepository:
+    """Isolated in-memory appointment repository per test."""
+    return InMemoryAppointmentRepository()
+
+
+@pytest.fixture()
+def job_lookup_gateway() -> InMemoryJobLookupGateway:
+    """Isolated in-memory job lookup gateway per test."""
+    return InMemoryJobLookupGateway()
 
 
 @pytest.fixture()
@@ -219,6 +237,8 @@ def client(
     technician_repo: InMemoryTechnicianRepository,
     skill_repo: InMemorySkillRepository,
     availability_repo: InMemoryAvailabilityRepository,
+    appointment_repo: InMemoryAppointmentRepository,
+    job_lookup_gateway: InMemoryJobLookupGateway,
     assignment_repo: InMemoryAssignmentRepository,
     job_gateway: InMemoryJobWorkflowGateway,
     assigned_work_repo: InMemoryAssignedWorkRepository,
@@ -235,6 +255,8 @@ def client(
     app.dependency_overrides[get_technician_repository] = lambda: technician_repo
     app.dependency_overrides[get_skill_repository] = lambda: skill_repo
     app.dependency_overrides[get_availability_repository] = lambda: availability_repo
+    app.dependency_overrides[get_appointment_repository] = lambda: appointment_repo
+    app.dependency_overrides[get_job_lookup_gateway] = lambda: job_lookup_gateway
     app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
     app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
     app.dependency_overrides[get_assigned_work_repository] = lambda: assigned_work_repo
