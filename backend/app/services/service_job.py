@@ -9,6 +9,7 @@ from app.core.exceptions import BusinessRuleError, ForbiddenError, NotFoundError
 from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob
 from app.models.service_request import ServiceCategory
+from app.repositories.diagnosis import DiagnosisRepository
 from app.repositories.service_job import ServiceJobRepository
 from app.schemas.service_job import JobStatusUpdate, ServiceJobCreate
 from app.services.service_request import ServiceRequestService
@@ -40,6 +41,7 @@ class ServiceJobService:
     def __init__(self, session: Session) -> None:
         self._session = session
         self._jobs = ServiceJobRepository(session)
+        self._diagnoses = DiagnosisRepository(session)
         self._requests = ServiceRequestService(session)
 
     def create(
@@ -92,6 +94,10 @@ class ServiceJobService:
                 f"A job that is {previous_status} cannot become {data.new_status}.",
                 code="INVALID_JOB_STATUS",
             )
+        if data.new_status == JobStatus.COMPLETED:
+            self._check_can_complete(job)
+        elif data.new_status == JobStatus.CLOSED:
+            self._check_can_close(job)
         now = datetime.now(UTC)
         job.current_status = data.new_status
         if data.new_status == JobStatus.COMPLETED:
@@ -101,6 +107,28 @@ class ServiceJobService:
         )
         self._session.commit()
         return job
+
+    # Proposed completion and closing rules (M4-07), awaiting team confirmation.
+
+    def _check_can_complete(self, job: ServiceJob) -> None:
+        if not self._diagnoses.has_work_performed(job.job_id):
+            raise BusinessRuleError(
+                "Record the work performed before completing this job.", code="WORK_NOT_RECORDED"
+            )
+
+    def _check_can_close(self, job: ServiceJob) -> None:
+        missing = []
+        if job.final_cost is None:
+            missing.append("the final cost is not set")
+        elif (paid := self._jobs.total_paid(job.job_id)) < job.final_cost:
+            missing.append(f"{job.final_cost - paid:.2f} is still unpaid")
+        if self._jobs.get_handover(job.job_id) is None:
+            missing.append("the handover is not recorded")
+        # Add the parts reconciliation check here once M6-08 is merged.
+        if missing:
+            raise BusinessRuleError(
+                f"This job cannot be closed: {'; '.join(missing)}.", code="JOB_NOT_READY_TO_CLOSE"
+            )
 
     def lock(self, job_id: UUID) -> ServiceJob:
         """Return a job and hold its row, so simultaneous changes apply one at a time."""

@@ -1,12 +1,14 @@
 """Service job persistence and lookup queries."""
 
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models.domain import technician, technician_assignment
+from app.models.domain import payment, technician, technician_assignment
+from app.models.job_handover import JobHandover
 from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob, job_number_seq
 from app.models.service_request import ServiceCategory, ServiceRequest
@@ -36,6 +38,18 @@ class ServiceJobRepository:
     def get_for_update(self, job_id: UUID) -> ServiceJob | None:
         """Load the latest row and lock it until the transaction ends."""
         return self._session.get(ServiceJob, job_id, with_for_update=True, populate_existing=True)
+
+    def get_handover(self, job_id: UUID) -> JobHandover | None:
+        return self._session.scalar(select(JobHandover).where(JobHandover.job_id == job_id))
+
+    def total_paid(self, job_id: UUID) -> Decimal:
+        """Return the sum of a job's completed payments."""
+        total = self._session.scalar(
+            select(func.sum(payment.c.amount)).where(
+                payment.c.job_id == job_id, payment.c.payment_status == "COMPLETED"
+            )
+        )
+        return total or Decimal(0)
 
     def assigned_technician_id(self, job_id: UUID, user_id: UUID) -> UUID | None:
         """Return a staff user's technician ID if they are actively assigned to a job."""

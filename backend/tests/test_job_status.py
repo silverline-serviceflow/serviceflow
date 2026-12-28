@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.rbac import StaffRole
 from app.models.service_job import JobStatus
-from tests.conftest import JOBS, USER_ID, change_status, sign_in
+from tests.conftest import JOBS, USER_ID, change_status, prepare_to_close, sign_in
 
 ALLOWED = {
     "CREATED": {"AWAITING_CUSTOMER_APPROVAL", "APPROVED", "CANCELLED"},
@@ -110,6 +110,7 @@ def test_completing_records_time_and_note(manager: TestClient, new_job: Callable
         latest["changed_at"]
     )
     # Closing keeps the original completion time.
+    prepare_to_close(manager, job_id)
     assert change_status(manager, job_id, "CLOSED").json()["completed_at"] == job["completed_at"]
 
 
@@ -140,10 +141,14 @@ def test_unknown_job_returns_404(manager: TestClient) -> None:
 
 
 def test_assigned_technician_reports_progress(
-    manager: TestClient, new_job: Callable[..., str], assign: Callable[..., None]
+    manager: TestClient,
+    new_job: Callable[..., str],
+    assign: Callable[..., None],
+    record_work: Callable[[str], None],
 ) -> None:
     job_id = new_job("ASSIGNED")
     assign(job_id)
+    record_work(job_id)
     sign_in(manager, StaffRole.TECHNICIAN)
     for status in ("IN_PROGRESS", "ON_HOLD", "IN_PROGRESS", "COMPLETED"):
         assert change_status(manager, job_id, status).status_code == 200

@@ -540,6 +540,12 @@ def test_postgres_assign_transitions_job_and_grants_technician_access(
     assert denied_resp.json()["code"] == "JOB_NOT_ASSIGNED"
 
     pg_assignment_client.app.dependency_overrides[get_current_active_user] = lambda: tech_user_b
+    # M4-07: the work performed must be recorded before a job can be completed.
+    work_resp = pg_assignment_client.post(
+        f"/api/v1/service-jobs/{job_id}/diagnosis",
+        json={"findings": "Cracked screen", "work_performed": "Replaced screen"},
+    )
+    assert work_resp.status_code == 201, work_resp.text
     done_resp = pg_assignment_client.patch(
         f"/api/v1/service-jobs/{job_id}/status",
         json={"new_status": "COMPLETED"},

@@ -36,7 +36,7 @@ from app.core.security import (
 from app.db.base import Base
 from app.db.session import get_db_session
 from app.main import create_application
-from app.models.domain import technician, technician_assignment
+from app.models.domain import diagnosis, technician, technician_assignment
 from app.models.security import AppUser
 from app.repositories.assignments import (
     InMemoryAssignmentRepository,
@@ -327,12 +327,73 @@ def manager(db_client: TestClient) -> TestClient:
     return db_client
 
 
+def _add_technician(session: Session, user_id: UUID) -> UUID:
+    if session.get(AppUser, user_id) is None:
+        name = f"staff.{user_id.int}"
+        session.add(
+            AppUser(
+                user_id=user_id,
+                full_name=name,
+                email=f"{name}@silverline.example.com",
+                username=name,
+                password_hash="unused",
+            )
+        )
+        session.flush()
+    return session.scalar(
+        insert(technician)
+        .values(user_id=user_id, employee_code=f"T-{user_id.int}", employment_status="ACTIVE")
+        .returning(technician.c.technician_id)
+    )
+
+
+def _remove_technicians(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE technician CASCADE"))
+        connection.execute(text("DELETE FROM app_user WHERE user_id <> :id"), {"id": USER_ID})
+
+
 @pytest.fixture()
-def new_job(manager: TestClient) -> Callable[..., str]:
-    """Create a job and move it to a status."""
+def record_work(engine: Engine) -> Iterator[Callable[[str], None]]:
+    """Record finished work on a job as another technician."""
+    technicians: list[UUID] = []
+
+    def _record(job_id: str) -> None:
+        with Session(engine) as session:
+            if not technicians:
+                technicians.append(_add_technician(session, UUID(int=9)))
+            session.execute(
+                insert(diagnosis).values(
+                    job_id=job_id,
+                    technician_id=technicians[0],
+                    findings="Cracked display",
+                    work_performed="Fitted new display",
+                )
+            )
+            session.commit()
+
+    yield _record
+    _remove_technicians(engine)
+
+
+def prepare_to_close(client: TestClient, job_id: str) -> None:
+    """Record a free job's final cost and handover."""
+    cost = client.put(f"{JOBS}/{job_id}/final-cost", json={"final_cost": 0})
+    assert cost.status_code == 200, cost.text
+    body = {"received_by_name": "Test Customer", "outcome": "RESOLVED"}
+    handover = client.post(f"{JOBS}/{job_id}/handover", json=body)
+    assert handover.status_code == 201, handover.text
+
+
+@pytest.fixture()
+def new_job(manager: TestClient, record_work: Callable[[str], None]) -> Callable[..., str]:
+    """Create a job and move it to a status.
+
+    Started jobs can be completed and completed jobs can be closed, unless ``ready`` is false.
+    """
     customer_id = new_customer(manager, "0770000001")
 
-    def _create(status: str = "CREATED") -> str:
+    def _create(status: str = "CREATED", ready: bool = True) -> str:
         body = {
             "customer_id": customer_id,
             "service_category": "MOBILE_REPAIR",
@@ -345,7 +406,13 @@ def new_job(manager: TestClient) -> Callable[..., str]:
         assert response.status_code == 201, response.text
         job_id = response.json()["job_id"]
         for step in JOB_STATUS_PATHS[status]:
+            if step == "COMPLETED" and not ready:
+                record_work(job_id)
             assert change_status(manager, job_id, step).status_code == 200
+            if step == "IN_PROGRESS" and ready:
+                record_work(job_id)
+            if step == "COMPLETED" and ready:
+                prepare_to_close(manager, job_id)
         return job_id
 
     return _create
@@ -357,27 +424,7 @@ def assign(engine: Engine) -> Iterator[Callable[..., str]]:
 
     def _assign(job_id: str, status: str = "ACTIVE", user_id: UUID = USER_ID) -> str:
         with Session(engine) as session:
-            if session.get(AppUser, user_id) is None:
-                name = f"staff.{user_id.int}"
-                session.add(
-                    AppUser(
-                        user_id=user_id,
-                        full_name=name,
-                        email=f"{name}@silverline.example.com",
-                        username=name,
-                        password_hash="unused",
-                    )
-                )
-                session.flush()
-            technician_id = session.scalar(
-                insert(technician)
-                .values(
-                    user_id=user_id,
-                    employee_code=f"T-{user_id.int}",
-                    employment_status="ACTIVE",
-                )
-                .returning(technician.c.technician_id)
-            )
+            technician_id = _add_technician(session, user_id)
             session.execute(
                 insert(technician_assignment).values(
                     job_id=job_id,
@@ -391,6 +438,4 @@ def assign(engine: Engine) -> Iterator[Callable[..., str]]:
         return str(technician_id)
 
     yield _assign
-    with engine.begin() as connection:
-        connection.execute(text("TRUNCATE technician CASCADE"))
-        connection.execute(text("DELETE FROM app_user WHERE user_id <> :id"), {"id": USER_ID})
+    _remove_technicians(engine)
