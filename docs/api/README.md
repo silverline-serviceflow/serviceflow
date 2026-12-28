@@ -100,6 +100,20 @@ Technicians with an active assignment can change a job to `IN_PROGRESS`, `ON_HOL
 
 A job can have several records. Records cannot be edited; add a new one to correct or update findings. The server sets the technician and time.
 
+### Completion & Handover (`M4-07`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `PUT` | `/api/v1/service-jobs/{job_id}/final-cost` | `MANAGER` | Set or correct the final cost; use `0` for free work |
+| `POST` | `/api/v1/service-jobs/{job_id}/handover` | `MANAGER`, `FRONT_DESK` | Record `received_by_name`, `outcome` (`RESOLVED` or `NOT_RESOLVED`) and an optional `note`, once per job |
+| `GET` | `/api/v1/service-jobs/{job_id}/handover` | `MANAGER`, `FRONT_DESK` | Get a job's handover |
+
+Both can only be recorded while a job is `COMPLETED` (`422 JOB_NOT_COMPLETED`).
+
+Proposed rules for `PATCH /api/v1/service-jobs/{job_id}/status`, awaiting team confirmation:
+
+- **`COMPLETED`** needs a diagnosis with `work_performed` (`422 WORK_NOT_RECORDED`).
+- **`CLOSED`** needs a final cost, `COMPLETED` payments that cover it, and a handover (`422 JOB_NOT_READY_TO_CLOSE`, with the reasons in `detail`). The parts reconciliation check will be added when `M6-08` is merged.
+
 ### Search & Service History (`M4-08`)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
