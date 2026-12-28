@@ -7,6 +7,7 @@ from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.customers import router as customers_router
 from app.api.v1.endpoints.dashboards import router as dashboards_router
 from app.api.v1.endpoints.devices import router as devices_router
+from app.api.v1.endpoints.parts import router as parts_router
 from app.api.v1.endpoints.service_history import router as service_history_router
 from app.api.v1.endpoints.service_jobs import router as service_jobs_router
 from app.api.v1.endpoints.service_requests import router as service_requests_router
@@ -23,6 +24,7 @@ api_router.include_router(service_requests_router)
 api_router.include_router(service_jobs_router)
 api_router.include_router(service_history_router)
 api_router.include_router(dashboards_router)
+api_router.include_router(parts_router)
 
 
 @api_router.get("/", response_model=ApiInfoResponse, tags=["Meta"])
