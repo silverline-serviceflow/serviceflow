@@ -17,6 +17,8 @@ from typing import Protocol
 from sqlalchemy import RowMapping, and_, delete, insert, select, update
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import ConflictError, NotFoundError
+from app.models.domain import technician as technician_table
 from app.models.domain import technician_availability as availability_table
 
 
@@ -101,22 +103,65 @@ class AvailabilityRepository(Protocol):
         effective_from: date,
         effective_to: date | None = None,
     ) -> AvailabilityRecord:
-        """Persist a new availability window."""
+        """Atomically persist a non-overlapping availability window.
+
+        Raises `ConflictError(code="OVERLAPPING_AVAILABILITY")` if the window
+        overlaps an existing record for the same technician, day, and effective
+        date range, or `NotFoundError(code="TECHNICIAN_NOT_FOUND")` if the
+        technician no longer exists.
+        """
 
     def update(
         self,
         availability_id: uuid.UUID,
         *,
+        technician_id: uuid.UUID | None = None,
         day_of_week: int,
         start_time: time,
         end_time: time,
         effective_from: date,
         effective_to: date | None,
     ) -> AvailabilityRecord | None:
-        """Persist updated values for an existing availability window."""
+        """Atomically update an availability window if it does not overlap another.
+
+        When `technician_id` is supplied, verifies ownership under the same
+        serializing lock/transaction. Raises
+        `ConflictError(code="OVERLAPPING_AVAILABILITY")` on overlap.
+        """
 
     def delete(self, availability_id: uuid.UUID) -> bool:
         """Delete an availability window. Returns True if deleted."""
+
+
+def _ensure_no_overlap_against(
+    existing_records: list[AvailabilityRecord],
+    *,
+    day_of_week: int,
+    start_time: time,
+    end_time: time,
+    effective_from: date,
+    effective_to: date | None,
+    exclude_availability_id: uuid.UUID | None = None,
+) -> None:
+    for item in existing_records:
+        if exclude_availability_id is not None and item.availability_id == exclude_availability_id:
+            continue
+        if availability_windows_overlap(
+            day_a=day_of_week,
+            start_a=start_time,
+            end_a=end_time,
+            eff_from_a=effective_from,
+            eff_to_a=effective_to,
+            day_b=item.day_of_week,
+            start_b=item.start_time,
+            end_b=item.end_time,
+            eff_from_b=item.effective_from,
+            eff_to_b=item.effective_to,
+        ):
+            raise ConflictError(
+                "Availability window overlaps an existing record for this technician.",
+                code="OVERLAPPING_AVAILABILITY",
+            )
 
 
 def _is_active_on(record: AvailabilityRecord, target: date) -> bool:
@@ -174,6 +219,19 @@ class InMemoryAvailabilityRepository:
             effective_to=effective_to,
         )
         with self._lock:
+            existing = [
+                r
+                for r in self._records.values()
+                if r.technician_id == technician_id and r.day_of_week == day_of_week
+            ]
+            _ensure_no_overlap_against(
+                existing,
+                day_of_week=day_of_week,
+                start_time=start_time,
+                end_time=end_time,
+                effective_from=effective_from,
+                effective_to=effective_to,
+            )
             self._records[record.availability_id] = record
         return record
 
@@ -181,6 +239,7 @@ class InMemoryAvailabilityRepository:
         self,
         availability_id: uuid.UUID,
         *,
+        technician_id: uuid.UUID | None = None,
         day_of_week: int,
         start_time: time,
         end_time: time,
@@ -191,6 +250,22 @@ class InMemoryAvailabilityRepository:
             existing = self._records.get(availability_id)
             if existing is None:
                 return None
+            if technician_id is not None and existing.technician_id != technician_id:
+                return None
+            siblings = [
+                r
+                for r in self._records.values()
+                if r.technician_id == existing.technician_id and r.day_of_week == day_of_week
+            ]
+            _ensure_no_overlap_against(
+                siblings,
+                day_of_week=day_of_week,
+                start_time=start_time,
+                end_time=end_time,
+                effective_from=effective_from,
+                effective_to=effective_to,
+                exclude_availability_id=availability_id,
+            )
             updated = replace(
                 existing,
                 day_of_week=day_of_week,
@@ -260,6 +335,35 @@ class SqlAlchemyAvailabilityRepository:
         rows = self._db.execute(stmt).mappings().all()
         return [_row_to_record(row) for row in rows]
 
+    def _lock_technician_row(self, technician_id: uuid.UUID) -> bool:
+        """Acquire an exclusive row lock on the parent technician row within the transaction.
+
+        In PostgreSQL, concurrent creates/updates for the same technician serialize on
+        this `FOR UPDATE` lock while operations for different technicians proceed in
+        parallel. Under `READ COMMITTED`, the subsequent availability `SELECT` sees all
+        rows committed before the lock was acquired.
+        """
+        lock_stmt = (
+            select(technician_table.c.technician_id)
+            .where(technician_table.c.technician_id == technician_id)
+            .with_for_update()
+        )
+        return self._db.execute(lock_stmt).scalar_one_or_none() is not None
+
+    def _list_day_windows_in_tx(
+        self,
+        technician_id: uuid.UUID,
+        day_of_week: int,
+    ) -> list[AvailabilityRecord]:
+        stmt = select(availability_table).where(
+            and_(
+                availability_table.c.technician_id == technician_id,
+                availability_table.c.day_of_week == day_of_week,
+            )
+        )
+        rows = self._db.execute(stmt).mappings().all()
+        return [_row_to_record(row) for row in rows]
+
     def create(
         self,
         *,
@@ -270,52 +374,105 @@ class SqlAlchemyAvailabilityRepository:
         effective_from: date,
         effective_to: date | None = None,
     ) -> AvailabilityRecord:
-        stmt = (
-            insert(availability_table)
-            .values(
-                technician_id=technician_id,
+        try:
+            if not self._lock_technician_row(technician_id):
+                raise NotFoundError("Technician profile not found.", code="TECHNICIAN_NOT_FOUND")
+            existing = self._list_day_windows_in_tx(technician_id, day_of_week)
+            _ensure_no_overlap_against(
+                existing,
                 day_of_week=day_of_week,
                 start_time=start_time,
                 end_time=end_time,
                 effective_from=effective_from,
                 effective_to=effective_to,
             )
-            .returning(availability_table.c.availability_id)
-        )
-        availability_id = self._db.execute(stmt).scalar_one()
-        self._db.commit()
-        record = self.get_by_id(availability_id)
-        assert record is not None
-        return record
+            stmt = (
+                insert(availability_table)
+                .values(
+                    technician_id=technician_id,
+                    day_of_week=day_of_week,
+                    start_time=start_time,
+                    end_time=end_time,
+                    effective_from=effective_from,
+                    effective_to=effective_to,
+                )
+                .returning(*availability_table.c)
+            )
+            row = self._db.execute(stmt).mappings().one()
+            record = _row_to_record(row)
+            self._db.commit()
+            return record
+        except Exception:
+            self._db.rollback()
+            raise
 
     def update(
         self,
         availability_id: uuid.UUID,
         *,
+        technician_id: uuid.UUID | None = None,
         day_of_week: int,
         start_time: time,
         end_time: time,
         effective_from: date,
         effective_to: date | None,
     ) -> AvailabilityRecord | None:
-        stmt = (
-            update(availability_table)
-            .where(availability_table.c.availability_id == availability_id)
-            .values(
+        try:
+            target_technician_id = technician_id
+            if target_technician_id is None:
+                owner_stmt = select(availability_table.c.technician_id).where(
+                    availability_table.c.availability_id == availability_id
+                )
+                target_technician_id = self._db.execute(owner_stmt).scalar_one_or_none()
+                if target_technician_id is None:
+                    self._db.rollback()
+                    return None
+
+            if not self._lock_technician_row(target_technician_id):
+                self._db.rollback()
+                return None
+
+            verify_owner_stmt = select(availability_table.c.technician_id).where(
+                availability_table.c.availability_id == availability_id
+            )
+            owner_id = self._db.execute(verify_owner_stmt).scalar_one_or_none()
+            if owner_id is None or owner_id != target_technician_id:
+                self._db.rollback()
+                return None
+
+            siblings = self._list_day_windows_in_tx(target_technician_id, day_of_week)
+            _ensure_no_overlap_against(
+                siblings,
                 day_of_week=day_of_week,
                 start_time=start_time,
                 end_time=end_time,
                 effective_from=effective_from,
                 effective_to=effective_to,
+                exclude_availability_id=availability_id,
             )
-            .returning(availability_table.c.availability_id)
-        )
-        updated_id = self._db.execute(stmt).scalar_one_or_none()
-        if updated_id is None:
+
+            stmt = (
+                update(availability_table)
+                .where(availability_table.c.availability_id == availability_id)
+                .values(
+                    day_of_week=day_of_week,
+                    start_time=start_time,
+                    end_time=end_time,
+                    effective_from=effective_from,
+                    effective_to=effective_to,
+                )
+                .returning(*availability_table.c)
+            )
+            row = self._db.execute(stmt).mappings().first()
+            if row is None:
+                self._db.rollback()
+                return None
+            record = _row_to_record(row)
+            self._db.commit()
+            return record
+        except Exception:
             self._db.rollback()
-            return None
-        self._db.commit()
-        return self.get_by_id(updated_id)
+            raise
 
     def delete(self, availability_id: uuid.UUID) -> bool:
         stmt = delete(availability_table).where(

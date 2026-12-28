@@ -4,11 +4,10 @@ import logging
 from datetime import date, time
 from uuid import UUID
 
-from app.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from app.core.exceptions import BusinessRuleError, NotFoundError
 from app.repositories.availability import (
     AvailabilityRecord,
     AvailabilityRepository,
-    availability_windows_overlap,
 )
 from app.repositories.staff_users import AuditLogRepository, StaffUserRecord
 from app.repositories.technicians import TechnicianRepository
@@ -59,43 +58,6 @@ class AvailabilityService:
                 code="INVALID_DATE_RANGE",
             )
 
-    def _ensure_no_overlap(
-        self,
-        *,
-        technician_id: UUID,
-        day_of_week: int,
-        start_time: time,
-        end_time: time,
-        effective_from: date,
-        effective_to: date | None,
-        exclude_availability_id: UUID | None = None,
-    ) -> None:
-        existing = self._availability_repo.list_for_technician(
-            technician_id,
-            day_of_week=day_of_week,
-        )
-        for item in existing:
-            if exclude_availability_id is not None and (
-                item.availability_id == exclude_availability_id
-            ):
-                continue
-            if availability_windows_overlap(
-                day_a=day_of_week,
-                start_a=start_time,
-                end_a=end_time,
-                eff_from_a=effective_from,
-                eff_to_a=effective_to,
-                day_b=item.day_of_week,
-                start_b=item.start_time,
-                end_b=item.end_time,
-                eff_from_b=item.effective_from,
-                eff_to_b=item.effective_to,
-            ):
-                raise ConflictError(
-                    "Availability window overlaps an existing record for this technician.",
-                    code="OVERLAPPING_AVAILABILITY",
-                )
-
     def create_availability(
         self,
         *,
@@ -111,14 +73,6 @@ class AvailabilityService:
         """Create a non-overlapping availability window for a valid technician."""
         self._require_technician(technician_id)
         self._validate_ranges(
-            day_of_week=day_of_week,
-            start_time=start_time,
-            end_time=end_time,
-            effective_from=effective_from,
-            effective_to=effective_to,
-        )
-        self._ensure_no_overlap(
-            technician_id=technician_id,
             day_of_week=day_of_week,
             start_time=start_time,
             end_time=end_time,
@@ -254,18 +208,10 @@ class AvailabilityService:
             effective_from=merged_from,
             effective_to=merged_to,
         )
-        self._ensure_no_overlap(
-            technician_id=technician_id,
-            day_of_week=merged_day,
-            start_time=merged_start,
-            end_time=merged_end,
-            effective_from=merged_from,
-            effective_to=merged_to,
-            exclude_availability_id=availability_id,
-        )
 
         updated = self._availability_repo.update(
             availability_id,
+            technician_id=technician_id,
             day_of_week=merged_day,
             start_time=merged_start,
             end_time=merged_end,
