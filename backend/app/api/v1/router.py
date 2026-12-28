@@ -11,6 +11,7 @@ from app.api.v1.endpoints.dashboards import router as dashboards_router
 from app.api.v1.endpoints.devices import router as devices_router
 from app.api.v1.endpoints.diagnoses import router as diagnoses_router
 from app.api.v1.endpoints.parts import router as parts_router
+from app.api.v1.endpoints.payments import router as payments_router
 from app.api.v1.endpoints.service_history import router as service_history_router
 from app.api.v1.endpoints.service_jobs import router as service_jobs_router
 from app.api.v1.endpoints.service_requests import router as service_requests_router
@@ -35,6 +36,7 @@ api_router.include_router(service_history_router)
 api_router.include_router(assignments_router)
 api_router.include_router(dashboards_router)
 api_router.include_router(parts_router)
+api_router.include_router(payments_router)
 
 
 @api_router.get("/", response_model=ApiInfoResponse, tags=["Meta"])

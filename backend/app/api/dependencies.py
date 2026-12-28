@@ -43,6 +43,12 @@ from app.repositories.availability import (
     SqlAlchemyAvailabilityRepository,
 )
 from app.repositories.parts import SqlAlchemyPartRepository
+from app.repositories.payments import (
+    PaymentJobGateway,
+    PaymentRepository,
+    SqlAlchemyPaymentJobGateway,
+    SqlAlchemyPaymentRepository,
+)
 from app.repositories.skills import SkillRepository, SqlAlchemySkillRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
@@ -64,6 +70,7 @@ from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
 from app.services.parts import PartsService
+from app.services.payments import PaymentService
 from app.services.skills import SkillService
 from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
@@ -129,6 +136,16 @@ def get_job_workflow_gateway(db: DbSessionDep) -> JobWorkflowGateway:
     return SqlAlchemyJobWorkflowGateway(db)
 
 
+def get_payment_repository(db: DbSessionDep) -> PaymentRepository:
+    """Return the PostgreSQL SQLAlchemy payment repository bound to the request session."""
+    return SqlAlchemyPaymentRepository(db)
+
+
+def get_payment_job_gateway(db: DbSessionDep) -> PaymentJobGateway:
+    """Return the PostgreSQL PaymentJobGateway reading/locking `service_job`."""
+    return SqlAlchemyPaymentJobGateway(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -156,6 +173,8 @@ SkillRepoDep = Annotated[SkillRepository, Depends(get_skill_repository)]
 AvailabilityRepoDep = Annotated[AvailabilityRepository, Depends(get_availability_repository)]
 AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
 JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
+PaymentRepoDep = Annotated[PaymentRepository, Depends(get_payment_repository)]
+PaymentJobGatewayDep = Annotated[PaymentJobGateway, Depends(get_payment_job_gateway)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -277,6 +296,22 @@ def get_assignment_service(
 
 
 AssignmentServiceDep = Annotated[AssignmentService, Depends(get_assignment_service)]
+
+
+def get_payment_service(
+    payment_repo: PaymentRepoDep,
+    job_gateway: PaymentJobGatewayDep,
+    audit_repo: AuditLogRepoDep,
+) -> PaymentService:
+    """Construct the request-scoped PaymentService."""
+    return PaymentService(
+        payment_repo=payment_repo,
+        job_gateway=job_gateway,
+        audit_repo=audit_repo,
+    )
+
+
+PaymentServiceDep = Annotated[PaymentService, Depends(get_payment_service)]
 
 
 def get_dashboard_service() -> DashboardService:

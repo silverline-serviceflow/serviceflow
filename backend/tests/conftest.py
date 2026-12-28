@@ -19,6 +19,8 @@ from app.api.dependencies import (
     get_failed_login_tracker_dep,
     get_job_workflow_gateway,
     get_login_rate_limiter_dep,
+    get_payment_job_gateway,
+    get_payment_repository,
     get_role_repository,
     get_skill_repository,
     get_staff_user_repository,
@@ -43,6 +45,10 @@ from app.repositories.assignments import (
     InMemoryJobWorkflowGateway,
 )
 from app.repositories.availability import InMemoryAvailabilityRepository
+from app.repositories.payments import (
+    InMemoryPaymentJobGateway,
+    InMemoryPaymentRepository,
+)
 from app.repositories.skills import InMemorySkillRepository
 from app.repositories.staff_users import (
     InMemoryAuditLogRepository,
@@ -139,6 +145,18 @@ def job_gateway() -> InMemoryJobWorkflowGateway:
 
 
 @pytest.fixture()
+def payment_repo() -> InMemoryPaymentRepository:
+    """Isolated in-memory payment repository per test."""
+    return InMemoryPaymentRepository()
+
+
+@pytest.fixture()
+def payment_job_gateway() -> InMemoryPaymentJobGateway:
+    """Isolated in-memory payment job gateway per test."""
+    return InMemoryPaymentJobGateway()
+
+
+@pytest.fixture()
 def token_revocation_store() -> InMemoryTokenRevocationStore:
     """Isolated token revocation store per test."""
     return InMemoryTokenRevocationStore()
@@ -213,6 +231,8 @@ def client(
     availability_repo: InMemoryAvailabilityRepository,
     assignment_repo: InMemoryAssignmentRepository,
     job_gateway: InMemoryJobWorkflowGateway,
+    payment_repo: InMemoryPaymentRepository,
+    payment_job_gateway: InMemoryPaymentJobGateway,
     token_revocation_store: InMemoryTokenRevocationStore,
     login_rate_limiter: InMemoryLoginRateLimiter,
     failed_login_tracker: InMemoryFailedLoginTracker,
@@ -228,6 +248,8 @@ def client(
     app.dependency_overrides[get_availability_repository] = lambda: availability_repo
     app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
     app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
+    app.dependency_overrides[get_payment_repository] = lambda: payment_repo
+    app.dependency_overrides[get_payment_job_gateway] = lambda: payment_job_gateway
     app.dependency_overrides[get_token_revocation_store_dep] = lambda: token_revocation_store
     app.dependency_overrides[get_login_rate_limiter_dep] = lambda: login_rate_limiter
     app.dependency_overrides[get_failed_login_tracker_dep] = lambda: failed_login_tracker
