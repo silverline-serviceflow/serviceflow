@@ -6,6 +6,10 @@ from app.api.dependencies import SettingsDep
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.customers import router as customers_router
 from app.api.v1.endpoints.dashboards import router as dashboards_router
+from app.api.v1.endpoints.inventory_reports import (
+    inventory_reports_router,
+    stock_movements_router,
+)
 from app.api.v1.endpoints.part_consumptions import router as part_consumptions_router
 from app.api.v1.endpoints.part_issues import router as part_issues_router
 from app.api.v1.endpoints.part_requests import router as part_requests_router
@@ -39,6 +43,8 @@ api_router.include_router(parts_reconciliation_router)
 api_router.include_router(stock_locations_router)
 api_router.include_router(stock_balances_router)
 api_router.include_router(stock_adjustments_router)
+api_router.include_router(stock_movements_router)
+api_router.include_router(inventory_reports_router)
 
 
 @api_router.get("/", response_model=ApiInfoResponse, tags=["Meta"])

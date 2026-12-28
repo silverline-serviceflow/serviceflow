@@ -32,6 +32,7 @@ from app.core.security import (
     get_token_revocation_store,
 )
 from app.db.session import get_db_session
+from app.repositories.inventory_reports import SqlAlchemyInventoryReportsRepository
 from app.repositories.part_consumptions import SqlAlchemyPartConsumptionRepository
 from app.repositories.part_issues import SqlAlchemyPartIssueRepository
 from app.repositories.part_requests import SqlAlchemyPartRequestRepository
@@ -55,6 +56,7 @@ from app.repositories.stock import (
 )
 from app.services.auth import AuthService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.inventory_reports import InventoryReportsService
 from app.services.part_consumptions import PartConsumptionService
 from app.services.part_issues import PartIssueService
 from app.services.part_requests import PartRequestService
@@ -166,6 +168,19 @@ def get_parts_reconciliation_repository(
 PartsReconciliationRepoDep = Annotated[
     SqlAlchemyPartsReconciliationRepository,
     Depends(get_parts_reconciliation_repository),
+]
+
+
+def get_inventory_reports_repository(
+    db: DbSessionDep,
+) -> SqlAlchemyInventoryReportsRepository:
+    """Return the read-only SQLAlchemy inventory reports repository."""
+    return SqlAlchemyInventoryReportsRepository(db)
+
+
+InventoryReportsRepoDep = Annotated[
+    SqlAlchemyInventoryReportsRepository,
+    Depends(get_inventory_reports_repository),
 ]
 
 
@@ -378,6 +393,23 @@ def get_parts_reconciliation_service(
 PartsReconciliationServiceDep = Annotated[
     PartsReconciliationService,
     Depends(get_parts_reconciliation_service),
+]
+
+
+def get_inventory_reports_service(
+    reports_repo: InventoryReportsRepoDep,
+    reconciliation_repo: PartsReconciliationRepoDep,
+) -> InventoryReportsService:
+    """Construct the InventoryReportsService for the current request."""
+    return InventoryReportsService(
+        reports_repo=reports_repo,
+        reconciliation_repo=reconciliation_repo,
+    )
+
+
+InventoryReportsServiceDep = Annotated[
+    InventoryReportsService,
+    Depends(get_inventory_reports_service),
 ]
 
 
