@@ -92,6 +92,14 @@ Allowed transitions, agreed by the team:
 
 Technicians with an active assignment can change a job to `IN_PROGRESS`, `ON_HOLD` or `COMPLETED`. The backend service writes `job_status_history`, so a database trigger must not write it too.
 
+### Diagnosis & Work Performed (`M4-05`)
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/service-jobs/{job_id}/diagnosis` | Assigned `TECHNICIAN` | Record findings, with optional `recommended_action`, `work_performed` and `notes`; `403 JOB_NOT_ASSIGNED`, `422 JOB_FINISHED` for cancelled or closed jobs |
+| `GET` | `/api/v1/service-jobs/{job_id}/diagnosis` | `MANAGER`, assigned `TECHNICIAN` | Paginated records, newest first |
+
+A job can have several records. Records cannot be edited; add a new one to correct or update findings. The server sets the technician and time.
+
 ### Search & Service History (`M4-08`)
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
