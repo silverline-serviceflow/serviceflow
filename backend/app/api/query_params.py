@@ -11,6 +11,8 @@ from app.core.exceptions import BadRequestError
 from app.schemas.common import SortOrder
 
 DEFAULT_PAGE = 1
+# Keeps the offset within PostgreSQL's BIGINT range.
+MAX_PAGE = 1_000_000
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_SEARCH_LENGTH = 100
@@ -33,7 +35,12 @@ class PaginationParams:
 
 
 def get_pagination_params(
-    page: int = Query(default=DEFAULT_PAGE, ge=1, description="1-indexed page number."),
+    page: int = Query(
+        default=DEFAULT_PAGE,
+        ge=1,
+        le=MAX_PAGE,
+        description=f"1-indexed page number (1-{MAX_PAGE}).",
+    ),
     page_size: int = Query(
         default=DEFAULT_PAGE_SIZE,
         ge=1,
@@ -131,6 +138,9 @@ def get_date_range_params(
             "date_from must be less than or equal to date_to.",
             code="INVALID_DATE_RANGE",
         )
+    if date_to == date.max:
+        # The exclusive upper bound is the next day, which Python cannot represent.
+        raise BadRequestError("date_to is too far in the future.", code="INVALID_DATE_RANGE")
     return DateRangeParams(date_from=date_from, date_to=date_to)
 
 
