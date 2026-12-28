@@ -42,7 +42,13 @@ from app.repositories.availability import (
     AvailabilityRepository,
     SqlAlchemyAvailabilityRepository,
 )
+from app.repositories.inventory_reports import SqlAlchemyInventoryReportsRepository
+from app.repositories.part_consumptions import SqlAlchemyPartConsumptionRepository
+from app.repositories.part_issues import SqlAlchemyPartIssueRepository
+from app.repositories.part_requests import SqlAlchemyPartRequestRepository
+from app.repositories.part_returns import SqlAlchemyPartReturnRepository
 from app.repositories.parts import SqlAlchemyPartRepository
+from app.repositories.parts_reconciliation import SqlAlchemyPartsReconciliationRepository
 from app.repositories.skills import SkillRepository, SqlAlchemySkillRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
@@ -55,6 +61,10 @@ from app.repositories.staff_users import (
     StaffUserRecord,
     StaffUserRepository,
 )
+from app.repositories.stock import (
+    SqlAlchemyStockBalanceRepository,
+    SqlAlchemyStockLocationRepository,
+)
 from app.repositories.technicians import (
     SqlAlchemyTechnicianRepository,
     TechnicianRepository,
@@ -63,8 +73,15 @@ from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
 from app.services.dashboards import DashboardService, MockDashboardDataProvider
+from app.services.inventory_reports import InventoryReportsService
+from app.services.part_consumptions import PartConsumptionService
+from app.services.part_issues import PartIssueService
+from app.services.part_requests import PartRequestService
+from app.services.part_returns import PartReturnService
 from app.services.parts import PartsService
+from app.services.parts_reconciliation import PartsReconciliationService
 from app.services.skills import SkillService
+from app.services.stock import StockBalanceService, StockLocationService
 from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
 
@@ -91,6 +108,98 @@ def get_part_repository(db: DbSessionDep) -> SqlAlchemyPartRepository:
 PartRepoDep = Annotated[
     SqlAlchemyPartRepository,
     Depends(get_part_repository),
+]
+
+
+def get_stock_location_repository(db: DbSessionDep) -> SqlAlchemyStockLocationRepository:
+    """Return the SQLAlchemy stock location repository bound to the request session."""
+    return SqlAlchemyStockLocationRepository(db)
+
+
+StockLocationRepoDep = Annotated[
+    SqlAlchemyStockLocationRepository,
+    Depends(get_stock_location_repository),
+]
+
+
+def get_stock_balance_repository(db: DbSessionDep) -> SqlAlchemyStockBalanceRepository:
+    """Return the SQLAlchemy stock balance repository bound to the request session."""
+    return SqlAlchemyStockBalanceRepository(db)
+
+
+StockBalanceRepoDep = Annotated[
+    SqlAlchemyStockBalanceRepository,
+    Depends(get_stock_balance_repository),
+]
+
+
+def get_part_request_repository(db: DbSessionDep) -> SqlAlchemyPartRequestRepository:
+    """Return the SQLAlchemy parts request repository bound to the request session."""
+    return SqlAlchemyPartRequestRepository(db)
+
+
+PartRequestRepoDep = Annotated[
+    SqlAlchemyPartRequestRepository,
+    Depends(get_part_request_repository),
+]
+
+
+def get_part_issue_repository(db: DbSessionDep) -> SqlAlchemyPartIssueRepository:
+    """Return the SQLAlchemy parts issue repository bound to the request session."""
+    return SqlAlchemyPartIssueRepository(db)
+
+
+PartIssueRepoDep = Annotated[
+    SqlAlchemyPartIssueRepository,
+    Depends(get_part_issue_repository),
+]
+
+
+def get_part_consumption_repository(db: DbSessionDep) -> SqlAlchemyPartConsumptionRepository:
+    """Return the SQLAlchemy parts consumption repository bound to the request session."""
+    return SqlAlchemyPartConsumptionRepository(db)
+
+
+PartConsumptionRepoDep = Annotated[
+    SqlAlchemyPartConsumptionRepository,
+    Depends(get_part_consumption_repository),
+]
+
+
+def get_part_return_repository(db: DbSessionDep) -> SqlAlchemyPartReturnRepository:
+    """Return the SQLAlchemy parts return repository bound to the request session."""
+    return SqlAlchemyPartReturnRepository(db)
+
+
+PartReturnRepoDep = Annotated[
+    SqlAlchemyPartReturnRepository,
+    Depends(get_part_return_repository),
+]
+
+
+def get_parts_reconciliation_repository(
+    db: DbSessionDep,
+) -> SqlAlchemyPartsReconciliationRepository:
+    """Return the SQLAlchemy parts reconciliation repository bound to the request session."""
+    return SqlAlchemyPartsReconciliationRepository(db)
+
+
+PartsReconciliationRepoDep = Annotated[
+    SqlAlchemyPartsReconciliationRepository,
+    Depends(get_parts_reconciliation_repository),
+]
+
+
+def get_inventory_reports_repository(
+    db: DbSessionDep,
+) -> SqlAlchemyInventoryReportsRepository:
+    """Return the read-only SQLAlchemy inventory reports repository."""
+    return SqlAlchemyInventoryReportsRepository(db)
+
+
+InventoryReportsRepoDep = Annotated[
+    SqlAlchemyInventoryReportsRepository,
+    Depends(get_inventory_reports_repository),
 ]
 
 
@@ -210,6 +319,146 @@ def get_parts_service(part_repo: PartRepoDep) -> PartsService:
 PartsServiceDep = Annotated[
     PartsService,
     Depends(get_parts_service),
+]
+
+
+def get_stock_location_service(
+    location_repo: StockLocationRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> StockLocationService:
+    """Construct the StockLocationService for the current request."""
+    return StockLocationService(
+        location_repo=location_repo,
+        audit_repo=audit_repo,
+    )
+
+
+StockLocationServiceDep = Annotated[
+    StockLocationService,
+    Depends(get_stock_location_service),
+]
+
+
+def get_stock_balance_service(
+    balance_repo: StockBalanceRepoDep,
+    location_repo: StockLocationRepoDep,
+    part_repo: PartRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> StockBalanceService:
+    """Construct the StockBalanceService for the current request."""
+    return StockBalanceService(
+        balance_repo=balance_repo,
+        location_repo=location_repo,
+        part_repo=part_repo,
+        audit_repo=audit_repo,
+    )
+
+
+StockBalanceServiceDep = Annotated[
+    StockBalanceService,
+    Depends(get_stock_balance_service),
+]
+
+
+def get_part_request_service(
+    request_repo: PartRequestRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartRequestService:
+    """Construct the PartRequestService for the current request."""
+    return PartRequestService(
+        request_repo=request_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartRequestServiceDep = Annotated[
+    PartRequestService,
+    Depends(get_part_request_service),
+]
+
+
+def get_part_issue_service(
+    issue_repo: PartIssueRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartIssueService:
+    """Construct the PartIssueService for the current request."""
+    return PartIssueService(
+        issue_repo=issue_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartIssueServiceDep = Annotated[
+    PartIssueService,
+    Depends(get_part_issue_service),
+]
+
+
+def get_part_consumption_service(
+    consumption_repo: PartConsumptionRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartConsumptionService:
+    """Construct the PartConsumptionService for the current request."""
+    return PartConsumptionService(
+        consumption_repo=consumption_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartConsumptionServiceDep = Annotated[
+    PartConsumptionService,
+    Depends(get_part_consumption_service),
+]
+
+
+def get_part_return_service(
+    return_repo: PartReturnRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartReturnService:
+    """Construct the PartReturnService for the current request."""
+    return PartReturnService(
+        return_repo=return_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartReturnServiceDep = Annotated[
+    PartReturnService,
+    Depends(get_part_return_service),
+]
+
+
+def get_parts_reconciliation_service(
+    reconciliation_repo: PartsReconciliationRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> PartsReconciliationService:
+    """Construct the PartsReconciliationService for the current request."""
+    return PartsReconciliationService(
+        reconciliation_repo=reconciliation_repo,
+        audit_repo=audit_repo,
+    )
+
+
+PartsReconciliationServiceDep = Annotated[
+    PartsReconciliationService,
+    Depends(get_parts_reconciliation_service),
+]
+
+
+def get_inventory_reports_service(
+    reports_repo: InventoryReportsRepoDep,
+    reconciliation_repo: PartsReconciliationRepoDep,
+) -> InventoryReportsService:
+    """Construct the InventoryReportsService for the current request."""
+    return InventoryReportsService(
+        reports_repo=reports_repo,
+        reconciliation_repo=reconciliation_repo,
+    )
+
+
+InventoryReportsServiceDep = Annotated[
+    InventoryReportsService,
+    Depends(get_inventory_reports_service),
 ]
 
 
@@ -371,6 +620,10 @@ PartsApproverDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_APPROVE)),
 ]
+PartsIssuerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_ISSUE)),
+]
 JobAssignerDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.JOBS_ASSIGN)),
@@ -383,13 +636,55 @@ PartsRequesterDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_REQUEST_CREATE)),
 ]
+
+
+def require_technician_parts_requester(current_user: CurrentUserDep) -> StaffUserRecord:
+    """Require an active TECHNICIAN holding PARTS_REQUEST_CREATE for M6-03 endpoints."""
+    if not has_any_role(current_user.roles, (StaffRole.TECHNICIAN,)):
+        raise ForbiddenError(
+            "Only authorized technicians can create or view their own parts requests.",
+            code="INSUFFICIENT_ROLE",
+        )
+    if not has_all_permissions(current_user.roles, (Permission.PARTS_REQUEST_CREATE,)):
+        raise ForbiddenError(
+            "You do not have permission to perform this action.",
+            code="INSUFFICIENT_PERMISSIONS",
+        )
+    return current_user
+
+
+TechnicianPartsRequesterDep = Annotated[
+    StaffUserRecord,
+    Depends(require_technician_parts_requester),
+]
 PartsConsumptionRecorderDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_CONSUMPTION_RECORD)),
 ]
+PartsConsumptionViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_CONSUMPTION_VIEW)),
+]
 PartsReturnRecorderDep = Annotated[
     StaffUserRecord,
     Depends(require_permissions(Permission.PARTS_RETURN_RECORD)),
+]
+PartsReturnViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.PARTS_RETURN_VIEW)),
+]
+PartsReconciliationViewerDep = Annotated[
+    StaffUserRecord,
+    Depends(
+        require_permissions(
+            Permission.PARTS_CONSUMPTION_VIEW,
+            Permission.PARTS_RETURN_VIEW,
+        )
+    ),
+]
+StockAdjusterDep = Annotated[
+    StaffUserRecord,
+    Depends(require_permissions(Permission.STOCK_ADJUST)),
 ]
 ServiceIntakeDep = Annotated[
     StaffUserRecord,

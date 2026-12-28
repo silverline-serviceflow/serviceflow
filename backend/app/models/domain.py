@@ -512,7 +512,7 @@ part_issue = Table(
         "destination_location_id",
         Uuid,
         ForeignKey("stock_location.stock_location_id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     ),
     Column(
         "issued_by_user_id",

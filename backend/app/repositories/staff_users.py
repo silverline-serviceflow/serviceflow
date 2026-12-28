@@ -91,6 +91,7 @@ class AuditLogRepository(Protocol):
         old_values: dict[str, Any] | None = None,
         new_values: dict[str, Any] | None = None,
         ip_address: str | None = None,
+        commit: bool = True,
     ) -> AuditLogRecord:
         """Persist a single append-only audit log entry without secrets."""
 
@@ -184,6 +185,7 @@ class UnconfiguredAuditLogRepository:
         old_values: dict[str, Any] | None = None,
         new_values: dict[str, Any] | None = None,
         ip_address: str | None = None,
+        commit: bool = True,
     ) -> AuditLogRecord:
         self._fail()
         raise AssertionError("unreachable")
@@ -217,7 +219,9 @@ class InMemoryAuditLogRepository:
         old_values: dict[str, Any] | None = None,
         new_values: dict[str, Any] | None = None,
         ip_address: str | None = None,
+        commit: bool = True,
     ) -> AuditLogRecord:
+        _ = commit
         entry = AuditLogRecord(
             audit_log_id=uuid.uuid4(),
             actor_user_id=actor_user_id,

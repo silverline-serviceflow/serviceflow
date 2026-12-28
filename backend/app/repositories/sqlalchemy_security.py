@@ -354,6 +354,7 @@ class SqlAlchemyAuditLogRepository:
         old_values: dict[str, Any] | None = None,
         new_values: dict[str, Any] | None = None,
         ip_address: str | None = None,
+        commit: bool = True,
     ) -> AuditLogRecord:
         row = AuditLog(
             actor_user_id=actor_user_id,
@@ -365,7 +366,10 @@ class SqlAlchemyAuditLogRepository:
             ip_address=_normalize_inet_ip(ip_address),
         )
         self._db.add(row)
-        self._db.commit()
+        if commit:
+            self._db.commit()
+        else:
+            self._db.flush()
         self._db.refresh(row)
         return _audit_to_record(row)
 
