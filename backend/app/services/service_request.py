@@ -11,6 +11,18 @@ from app.schemas.service_request import ServiceRequestCreate
 from app.services.customer import CustomerService
 from app.services.device import DeviceService
 
+# Proposed review workflow. CONVERTED stays convertible because a request can have several jobs.
+_REVIEW_TRANSITIONS = {
+    RequestStatus.UNDER_REVIEW: {RequestStatus.NEW},
+    RequestStatus.REJECTED: {RequestStatus.NEW, RequestStatus.UNDER_REVIEW},
+    RequestStatus.CANCELLED: {RequestStatus.NEW, RequestStatus.UNDER_REVIEW},
+    RequestStatus.CONVERTED: {
+        RequestStatus.NEW,
+        RequestStatus.UNDER_REVIEW,
+        RequestStatus.CONVERTED,
+    },
+}
+
 
 class ServiceRequestService:
     """Coordinates service request intake and lookup."""
@@ -43,13 +55,17 @@ class ServiceRequestService:
 
     def get(self, request_id: UUID) -> ServiceRequest:
         """Return a service request or raise a safe not-found error."""
-        service_request = self._requests.get(request_id)
-        if service_request is None:
-            raise NotFoundError(
-                "Service request not found.",
-                code="SERVICE_REQUEST_NOT_FOUND",
-            )
+        return self._found(self._requests.get(request_id))
+
+    def review(self, request_id: UUID, new_status: RequestStatus) -> ServiceRequest:
+        """Apply a manager's review decision."""
+        service_request = self._change_status(request_id, new_status)
+        self._session.commit()
         return service_request
+
+    def convert(self, request_id: UUID) -> None:
+        """Mark a request converted. The caller creates the job and commits both together."""
+        self._change_status(request_id, RequestStatus.CONVERTED)
 
     def list_for_customer(
         self, customer_id: UUID, *, page: int, page_size: int
@@ -75,3 +91,23 @@ class ServiceRequestService:
             offset=(page - 1) * page_size,
             limit=page_size,
         )
+
+    def _change_status(self, request_id: UUID, new_status: RequestStatus) -> ServiceRequest:
+        # The row lock stops a request being cancelled and converted at the same time.
+        service_request = self._found(self._requests.get_for_update(request_id))
+        if service_request.request_status not in _REVIEW_TRANSITIONS[new_status]:
+            raise BusinessRuleError(
+                f"A request that is {service_request.request_status} cannot become {new_status}.",
+                code="INVALID_REQUEST_STATUS",
+            )
+        service_request.request_status = new_status
+        return service_request
+
+    @staticmethod
+    def _found(service_request: ServiceRequest | None) -> ServiceRequest:
+        if service_request is None:
+            raise NotFoundError(
+                "Service request not found.",
+                code="SERVICE_REQUEST_NOT_FOUND",
+            )
+        return service_request

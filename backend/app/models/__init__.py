@@ -7,6 +7,7 @@ from app.models import domain
 from app.models.customer import Customer
 from app.models.device import Device
 from app.models.security import AppUser, AuditLog, Role, UserRole
+from app.models.service_job import ServiceJob
 from app.models.service_request import ServiceRequest
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "Customer",
     "Device",
     "Role",
+    "ServiceJob",
     "ServiceRequest",
     "UserRole",
     "domain",

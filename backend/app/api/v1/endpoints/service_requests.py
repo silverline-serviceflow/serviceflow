@@ -5,15 +5,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.api.dependencies import DbSessionDep, ServiceIntakeDep, require_permissions
+from app.api.dependencies import DbSessionDep, ServiceIntakeDep, require_permissions, require_roles
 from app.api.query_params import PaginationDep, PaginationParams
-from app.core.rbac import Permission
+from app.core.rbac import Permission, StaffRole
 from app.models.service_request import RequestStatus, ServiceRequest
 from app.schemas.common import PaginatedResponse
 from app.schemas.fields import SafeText
 from app.schemas.service_request import (
     ServiceRequestCreate,
     ServiceRequestResponse,
+    ServiceRequestReview,
     ServiceRequestStatusResponse,
 )
 from app.services.service_request import ServiceRequestService
@@ -89,6 +90,20 @@ def get_service_request_status(
 ) -> ServiceRequestStatusResponse:
     """Return only a service request's current status."""
     return ServiceRequestStatusResponse.model_validate(service.get(request_id))
+
+
+@router.patch(
+    "/service-requests/{request_id}/status",
+    response_model=ServiceRequestStatusResponse,
+    dependencies=[Depends(require_roles(StaffRole.MANAGER))],
+)
+def review_service_request(
+    request_id: UUID, data: ServiceRequestReview, service: ServiceRequestServiceDep
+) -> ServiceRequestStatusResponse:
+    """Mark a request under review, rejected or cancelled. Managers only."""
+    return ServiceRequestStatusResponse.model_validate(
+        service.review(request_id, data.request_status)
+    )
 
 
 @router.get(
