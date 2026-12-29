@@ -1,11 +1,5 @@
-import { ModulePlaceholder } from "@/components/common/module-placeholder";
+import { CustomersWorkspace } from "@/features/customers/customers-workspace";
 
 export default function CustomersPage() {
-  return (
-    <ModulePlaceholder
-      title="Customers"
-      description="Internal staff directory of customer contact records captured during service intake."
-      jiraHint="Customer intake creation, lookup, and edit workflows (internal only)."
-    />
-  );
+  return <CustomersWorkspace />;
 }
