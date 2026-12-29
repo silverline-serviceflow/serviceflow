@@ -6,8 +6,10 @@ tables in `app.models.domain`. No schema or Alembic migration changes are requir
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -87,8 +89,17 @@ class AssignedWorkRepository(Protocol):
     ) -> list[TechnicianVisitItem]:
         """List scheduled visits belonging to the specified technician."""
 
+    def atomic(self) -> contextlib.AbstractContextManager[None]:
+        """Guard a lock-validate-update sequence against concurrent mutations."""
+
     def get_visit_by_id(self, appointment_id: uuid.UUID) -> TechnicianVisitItem | None:
         """Fetch an appointment row by UUID."""
+
+    def lock_visit_by_id(self, appointment_id: uuid.UUID) -> TechnicianVisitItem | None:
+        """Lock an appointment row for update and return its current snapshot."""
+
+    def rollback(self) -> None:
+        """Roll back the active transaction on validation failure to release row locks."""
 
     def record_visit_outcome(
         self,
@@ -106,9 +117,17 @@ class InMemoryAssignedWorkRepository:
     """Thread-safe in-memory AssignedWorkRepository for isolated unit and API tests."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._jobs: dict[uuid.UUID, list[tuple[uuid.UUID, AssignedJobItem]]] = {}
         self._visits: dict[uuid.UUID, TechnicianVisitItem] = {}
+
+    @contextlib.contextmanager
+    def atomic(self) -> Iterator[None]:
+        with self._lock:
+            yield
+
+    def rollback(self) -> None:
+        return None
 
     def seed_assigned_job(self, technician_id: uuid.UUID, item: AssignedJobItem) -> None:
         with self._lock:
@@ -148,6 +167,10 @@ class InMemoryAssignedWorkRepository:
         return items
 
     def get_visit_by_id(self, appointment_id: uuid.UUID) -> TechnicianVisitItem | None:
+        with self._lock:
+            return self._visits.get(appointment_id)
+
+    def lock_visit_by_id(self, appointment_id: uuid.UUID) -> TechnicianVisitItem | None:
         with self._lock:
             return self._visits.get(appointment_id)
 
@@ -272,10 +295,26 @@ class SqlAlchemyAssignedWorkRepository:
         rows = self._db.execute(stmt).mappings().all()
         return [_row_to_visit(row) for row in rows]
 
+    def atomic(self) -> contextlib.AbstractContextManager[None]:
+        # PostgreSQL serializes concurrent updates via SELECT ... FOR UPDATE row locks.
+        return contextlib.nullcontext()
+
     def get_visit_by_id(self, appointment_id: uuid.UUID) -> TechnicianVisitItem | None:
         stmt = select(appointment_table).where(appointment_table.c.appointment_id == appointment_id)
         row = self._db.execute(stmt).mappings().first()
         return _row_to_visit(row) if row is not None else None
+
+    def lock_visit_by_id(self, appointment_id: uuid.UUID) -> TechnicianVisitItem | None:
+        stmt = (
+            select(appointment_table)
+            .where(appointment_table.c.appointment_id == appointment_id)
+            .with_for_update()
+        )
+        row = self._db.execute(stmt).mappings().first()
+        return _row_to_visit(row) if row is not None else None
+
+    def rollback(self) -> None:
+        self._db.rollback()
 
     def record_visit_outcome(
         self,

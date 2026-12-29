@@ -95,41 +95,48 @@ class AssignedWorkService:
     ) -> TechnicianVisitItem:
         """Record actual visit timestamps, outcome status, and notes for own appointment."""
         technician_id = self._require_own_technician_id(actor)
-        previous = self._work.get_visit_by_id(appointment_id)
-        if previous is None:
-            raise NotFoundError("Appointment not found.", code="APPOINTMENT_NOT_FOUND")
-        if previous.technician_id != technician_id:
-            raise ForbiddenError(
-                "You can only record outcomes for appointments assigned to you.",
-                code="VISIT_NOT_ASSIGNED",
-            )
+        with self._work.atomic():
+            try:
+                previous = self._work.lock_visit_by_id(appointment_id)
+                if previous is None:
+                    raise NotFoundError("Appointment not found.", code="APPOINTMENT_NOT_FOUND")
+                if previous.technician_id != technician_id:
+                    raise ForbiddenError(
+                        "You can only record outcomes for appointments assigned to you.",
+                        code="VISIT_NOT_ASSIGNED",
+                    )
 
-        allowed = _OUTCOME_TRANSITIONS.get(previous.visit_status, frozenset())
-        if visit_status not in allowed:
-            raise BusinessRuleError(
-                f"Cannot record outcome {visit_status} for an appointment in status "
-                f"{previous.visit_status}.",
-                code="INVALID_VISIT_STATUS",
-            )
+                allowed = _OUTCOME_TRANSITIONS.get(previous.visit_status, frozenset())
+                if visit_status not in allowed:
+                    raise BusinessRuleError(
+                        f"Cannot record outcome {visit_status} for an appointment in status "
+                        f"{previous.visit_status}.",
+                        code="INVALID_VISIT_STATUS",
+                    )
 
-        merged_start = actual_start if actual_start is not None else previous.actual_start
-        merged_end = actual_end if actual_end is not None else previous.actual_end
-        if merged_end is not None and (merged_start is None or merged_end < merged_start):
-            raise BusinessRuleError(
-                "actual_end requires actual_start and cannot be earlier than actual_start.",
-                code="INVALID_ACTUAL_TIME_RANGE",
-            )
-        merged_notes = outcome_notes if outcome_notes is not None else previous.outcome_notes
+                merged_start = actual_start if actual_start is not None else previous.actual_start
+                merged_end = actual_end if actual_end is not None else previous.actual_end
+                if merged_end is not None and (merged_start is None or merged_end < merged_start):
+                    raise BusinessRuleError(
+                        "actual_end requires actual_start and cannot be earlier than actual_start.",
+                        code="INVALID_ACTUAL_TIME_RANGE",
+                    )
+                merged_notes = (
+                    outcome_notes if outcome_notes is not None else previous.outcome_notes
+                )
 
-        updated = self._work.record_visit_outcome(
-            appointment_id,
-            visit_status=visit_status,
-            actual_start=merged_start,
-            actual_end=merged_end,
-            outcome_notes=merged_notes,
-        )
-        if updated is None:
-            raise NotFoundError("Appointment not found.", code="APPOINTMENT_NOT_FOUND")
+                updated = self._work.record_visit_outcome(
+                    appointment_id,
+                    visit_status=visit_status,
+                    actual_start=merged_start,
+                    actual_end=merged_end,
+                    outcome_notes=merged_notes,
+                )
+                if updated is None:
+                    raise NotFoundError("Appointment not found.", code="APPOINTMENT_NOT_FOUND")
+            except Exception:
+                self._work.rollback()
+                raise
 
         if self._audit_repo is not None:
             self._audit_repo.record(

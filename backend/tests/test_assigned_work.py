@@ -1,7 +1,9 @@
 """Tests for M5-06 Technician Assigned Work & Visit Outcomes (KAN-288)."""
 
+import threading
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,6 +18,7 @@ from app.api.dependencies import (
     get_current_active_user,
     get_technician_repository,
 )
+from app.core.exceptions import BusinessRuleError
 from app.core.rbac import StaffRole
 from app.models.domain import appointment as appointment_table
 from app.models.service_job import JobPriority, JobStatus, ServiceMode
@@ -23,11 +26,17 @@ from app.models.service_request import ServiceCategory
 from app.repositories.assigned_work import (
     AssignedJobItem,
     InMemoryAssignedWorkRepository,
+    SqlAlchemyAssignedWorkRepository,
     TechnicianVisitItem,
+    VisitOutcomeStatus,
 )
 from app.repositories.assignments import AssignmentRole, AssignmentStatus
 from app.repositories.staff_users import InMemoryAuditLogRepository, StaffUserRecord
-from app.repositories.technicians import InMemoryTechnicianRepository
+from app.repositories.technicians import (
+    InMemoryTechnicianRepository,
+    SqlAlchemyTechnicianRepository,
+)
+from app.services.assigned_work import AssignedWorkService
 from tests.conftest import TEST_STAFF_PASSWORD, USER_ID
 
 
@@ -260,6 +269,64 @@ def test_technician_without_profile_gets_404(
     assert resp.json()["code"] == "TECHNICIAN_NOT_FOUND"
 
 
+def test_concurrent_visit_outcomes_allow_only_one_transition(
+    seeded_staff_users: dict[str, StaffUserRecord],
+    technician_repo: InMemoryTechnicianRepository,
+    assigned_work_repo: InMemoryAssignedWorkRepository,
+) -> None:
+    tech_actor = seeded_staff_users["technician"]
+    tech = technician_repo.create(user_id=tech_actor.user_id, employee_code="TECH-RACE")
+    now = datetime.now(UTC)
+    visit = TechnicianVisitItem(
+        appointment_id=uuid.uuid4(),
+        job_id=uuid.uuid4(),
+        technician_id=tech.technician_id,
+        scheduled_start=now + timedelta(hours=1),
+        scheduled_end=now + timedelta(hours=2),
+        actual_start=None,
+        actual_end=None,
+        visit_status="CONFIRMED",
+        customer_confirmation_status="CONFIRMED",
+        outcome_notes=None,
+    )
+    assigned_work_repo.seed_visit(visit)
+    service = AssignedWorkService(
+        work_repo=assigned_work_repo,
+        technician_repo=technician_repo,
+    )
+
+    workers = 5
+    barrier = threading.Barrier(workers)
+
+    def _record(idx: int) -> TechnicianVisitItem | BusinessRuleError:
+        barrier.wait()
+        target = VisitOutcomeStatus.COMPLETED if idx % 2 == 0 else VisitOutcomeStatus.MISSED
+        try:
+            return service.record_visit_outcome(
+                actor=tech_actor,
+                appointment_id=visit.appointment_id,
+                visit_status=target,
+                actual_start=now + timedelta(hours=1)
+                if target == VisitOutcomeStatus.COMPLETED
+                else None,
+                actual_end=now + timedelta(hours=2)
+                if target == VisitOutcomeStatus.COMPLETED
+                else None,
+                outcome_notes=f"worker-{idx}",
+            )
+        except BusinessRuleError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_record, range(workers)))
+
+    succeeded = [r for r in results if isinstance(r, TechnicianVisitItem)]
+    rejected = [r for r in results if isinstance(r, BusinessRuleError)]
+    assert len(succeeded) == 1
+    assert len(rejected) == workers - 1
+    assert all(exc.code == "INVALID_VISIT_STATUS" for exc in rejected)
+
+
 # --- Live PostgreSQL 17 integration test (set RUN_DB_INTEGRATION_TESTS=1) ---
 
 
@@ -337,3 +404,83 @@ def test_postgres_technician_assigned_jobs_and_outcome_flow(
             {"aid": appt_id},
         ).scalar_one()
         assert stored_status == "COMPLETED"
+
+
+@pytest.mark.integration
+def test_postgres_concurrent_visit_outcomes_serialized(
+    new_job: Callable[..., str],
+    assign: Callable[..., str],
+    engine: Engine,
+) -> None:
+    job_id = new_job("ASSIGNED")
+    tech_uid = USER_ID
+    tech_id = assign(job_id, status="ACTIVE", user_id=tech_uid)
+    tech_user = StaffUserRecord(
+        user_id=tech_uid,
+        full_name="Assigned Tech",
+        email=f"tech.{tech_uid.hex[:6]}@silverline.example.com",
+        username=f"tech.{tech_uid.hex[:6]}",
+        password_hash="unused",
+        phone=None,
+        is_active=True,
+        roles=(StaffRole.TECHNICIAN,),
+        created_at=datetime.now(UTC),
+    )
+
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        appt_id = session.scalar(
+            insert(appointment_table)
+            .values(
+                job_id=uuid.UUID(job_id),
+                technician_id=uuid.UUID(tech_id),
+                scheduled_by_user_id=USER_ID,
+                scheduled_start=now + timedelta(hours=1),
+                scheduled_end=now + timedelta(hours=2),
+                visit_status="CONFIRMED",
+                customer_confirmation_status="CONFIRMED",
+            )
+            .returning(appointment_table.c.appointment_id)
+        )
+        session.commit()
+
+    barrier = threading.Barrier(2)
+
+    def _record(target: VisitOutcomeStatus) -> TechnicianVisitItem | BusinessRuleError:
+        with Session(engine, autoflush=False, expire_on_commit=False) as db:
+            service = AssignedWorkService(
+                work_repo=SqlAlchemyAssignedWorkRepository(db),
+                technician_repo=SqlAlchemyTechnicianRepository(db),
+            )
+            barrier.wait()
+            try:
+                return service.record_visit_outcome(
+                    actor=tech_user,
+                    appointment_id=appt_id,
+                    visit_status=target,
+                    actual_start=(
+                        now + timedelta(hours=1) if target == VisitOutcomeStatus.COMPLETED else None
+                    ),
+                    actual_end=(
+                        now + timedelta(hours=2) if target == VisitOutcomeStatus.COMPLETED else None
+                    ),
+                    outcome_notes=f"pg-{target.value}",
+                )
+            except BusinessRuleError as exc:
+                return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_record, [VisitOutcomeStatus.COMPLETED, VisitOutcomeStatus.MISSED]))
+
+    succeeded = [r for r in results if isinstance(r, TechnicianVisitItem)]
+    rejected = [r for r in results if isinstance(r, BusinessRuleError)]
+    assert len(succeeded) == 1
+    assert len(rejected) == 1
+    assert rejected[0].code == "INVALID_VISIT_STATUS"
+
+    with Session(engine) as session:
+        stored_status = session.execute(
+            text("SELECT visit_status FROM appointment WHERE appointment_id = :aid"),
+            {"aid": appt_id},
+        ).scalar_one()
+        assert stored_status == succeeded[0].visit_status

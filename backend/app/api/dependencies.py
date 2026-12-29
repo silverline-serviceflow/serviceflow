@@ -59,6 +59,12 @@ from app.repositories.part_requests import SqlAlchemyPartRequestRepository
 from app.repositories.part_returns import SqlAlchemyPartReturnRepository
 from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.parts_reconciliation import SqlAlchemyPartsReconciliationRepository
+from app.repositories.payments import (
+    PaymentJobGateway,
+    PaymentRepository,
+    SqlAlchemyPaymentJobGateway,
+    SqlAlchemyPaymentRepository,
+)
 from app.repositories.skills import SkillRepository, SqlAlchemySkillRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyAuditLogRepository,
@@ -79,6 +85,12 @@ from app.repositories.technicians import (
     SqlAlchemyTechnicianRepository,
     TechnicianRepository,
 )
+from app.repositories.warranties import (
+    SqlAlchemyWarrantyRepository,
+    SqlAlchemyWarrantyTargetGateway,
+    WarrantyRepository,
+    WarrantyTargetGateway,
+)
 from app.services.appointments import AppointmentService
 from app.services.assigned_work import AssignedWorkService
 from app.services.assignments import AssignmentService
@@ -92,10 +104,12 @@ from app.services.part_requests import PartRequestService
 from app.services.part_returns import PartReturnService
 from app.services.parts import PartsService
 from app.services.parts_reconciliation import PartsReconciliationService
+from app.services.payments import PaymentService
 from app.services.skills import SkillService
 from app.services.stock import StockBalanceService, StockLocationService
 from app.services.technicians import TechnicianService
 from app.services.users import StaffUserAdminService
+from app.services.warranties import WarrantyService
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 DbSessionDep = Annotated[Session, Depends(get_db_session)]
@@ -265,6 +279,26 @@ def get_assigned_work_repository(db: DbSessionDep) -> AssignedWorkRepository:
     return SqlAlchemyAssignedWorkRepository(db)
 
 
+def get_payment_repository(db: DbSessionDep) -> PaymentRepository:
+    """Return the PostgreSQL SQLAlchemy payment repository bound to the request session."""
+    return SqlAlchemyPaymentRepository(db)
+
+
+def get_payment_job_gateway(db: DbSessionDep) -> PaymentJobGateway:
+    """Return the PostgreSQL PaymentJobGateway reading/locking `service_job`."""
+    return SqlAlchemyPaymentJobGateway(db)
+
+
+def get_warranty_repository(db: DbSessionDep) -> WarrantyRepository:
+    """Return the PostgreSQL SQLAlchemy warranty repository bound to the request session."""
+    return SqlAlchemyWarrantyRepository(db)
+
+
+def get_warranty_target_gateway(db: DbSessionDep) -> WarrantyTargetGateway:
+    """Return the PostgreSQL read-only WarrantyTargetGateway bound to device and service_job."""
+    return SqlAlchemyWarrantyTargetGateway(db)
+
+
 def get_token_revocation_store_dep(settings: SettingsDep) -> TokenRevocationStore:
     """Return the configured token revocation store, failing closed if durable store is absent."""
     if settings.token_revocation_backend == "memory":
@@ -295,6 +329,10 @@ JobLookupGatewayDep = Annotated[JobLookupGateway, Depends(get_job_lookup_gateway
 AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
 JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
 AssignedWorkRepoDep = Annotated[AssignedWorkRepository, Depends(get_assigned_work_repository)]
+PaymentRepoDep = Annotated[PaymentRepository, Depends(get_payment_repository)]
+PaymentJobGatewayDep = Annotated[PaymentJobGateway, Depends(get_payment_job_gateway)]
+WarrantyRepoDep = Annotated[WarrantyRepository, Depends(get_warranty_repository)]
+WarrantyTargetGatewayDep = Annotated[WarrantyTargetGateway, Depends(get_warranty_target_gateway)]
 TokenRevocationStoreDep = Annotated[TokenRevocationStore, Depends(get_token_revocation_store_dep)]
 LoginRateLimiterDep = Annotated[LoginRateLimiter, Depends(get_login_rate_limiter_dep)]
 FailedLoginTrackerDep = Annotated[FailedLoginTracker, Depends(get_failed_login_tracker_dep)]
@@ -592,6 +630,38 @@ def get_assigned_work_service(
 
 
 AssignedWorkServiceDep = Annotated[AssignedWorkService, Depends(get_assigned_work_service)]
+
+
+def get_payment_service(
+    payment_repo: PaymentRepoDep,
+    job_gateway: PaymentJobGatewayDep,
+    audit_repo: AuditLogRepoDep,
+) -> PaymentService:
+    """Construct the request-scoped PaymentService."""
+    return PaymentService(
+        payment_repo=payment_repo,
+        job_gateway=job_gateway,
+        audit_repo=audit_repo,
+    )
+
+
+PaymentServiceDep = Annotated[PaymentService, Depends(get_payment_service)]
+
+
+def get_warranty_service(
+    warranty_repo: WarrantyRepoDep,
+    target_gateway: WarrantyTargetGatewayDep,
+    audit_repo: AuditLogRepoDep,
+) -> WarrantyService:
+    """Construct the request-scoped WarrantyService."""
+    return WarrantyService(
+        warranty_repo=warranty_repo,
+        target_gateway=target_gateway,
+        audit_repo=audit_repo,
+    )
+
+
+WarrantyServiceDep = Annotated[WarrantyService, Depends(get_warranty_service)]
 
 
 def get_dashboard_service() -> DashboardService:
