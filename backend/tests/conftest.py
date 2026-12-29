@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import (
     get_appointment_repository,
+    get_assigned_work_repository,
     get_assignment_repository,
     get_audit_log_repository,
     get_availability_repository,
@@ -48,6 +49,7 @@ from app.repositories.appointments import (
     InMemoryAppointmentRepository,
     InMemoryJobLookupGateway,
 )
+from app.repositories.assigned_work import InMemoryAssignedWorkRepository
 from app.repositories.assignments import (
     InMemoryAssignmentRepository,
     InMemoryJobWorkflowGateway,
@@ -169,6 +171,12 @@ def job_gateway() -> InMemoryJobWorkflowGateway:
 
 
 @pytest.fixture()
+def assigned_work_repo() -> InMemoryAssignedWorkRepository:
+    """Isolated in-memory technician assigned work repository per test."""
+    return InMemoryAssignedWorkRepository()
+
+
+@pytest.fixture()
 def payment_repo() -> InMemoryPaymentRepository:
     """Isolated in-memory payment repository per test."""
     return InMemoryPaymentRepository()
@@ -269,6 +277,7 @@ def client(
     job_lookup_gateway: InMemoryJobLookupGateway,
     assignment_repo: InMemoryAssignmentRepository,
     job_gateway: InMemoryJobWorkflowGateway,
+    assigned_work_repo: InMemoryAssignedWorkRepository,
     payment_repo: InMemoryPaymentRepository,
     payment_job_gateway: InMemoryPaymentJobGateway,
     warranty_repo: InMemoryWarrantyRepository,
@@ -290,6 +299,7 @@ def client(
     app.dependency_overrides[get_job_lookup_gateway] = lambda: job_lookup_gateway
     app.dependency_overrides[get_assignment_repository] = lambda: assignment_repo
     app.dependency_overrides[get_job_workflow_gateway] = lambda: job_gateway
+    app.dependency_overrides[get_assigned_work_repository] = lambda: assigned_work_repo
     app.dependency_overrides[get_payment_repository] = lambda: payment_repo
     app.dependency_overrides[get_payment_job_gateway] = lambda: payment_job_gateway
     app.dependency_overrides[get_warranty_repository] = lambda: warranty_repo

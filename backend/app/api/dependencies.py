@@ -38,6 +38,10 @@ from app.repositories.appointments import (
     SqlAlchemyAppointmentRepository,
     SqlAlchemyJobLookupGateway,
 )
+from app.repositories.assigned_work import (
+    AssignedWorkRepository,
+    SqlAlchemyAssignedWorkRepository,
+)
 from app.repositories.assignments import (
     AssignmentRepository,
     JobWorkflowGateway,
@@ -88,6 +92,7 @@ from app.repositories.warranties import (
     WarrantyTargetGateway,
 )
 from app.services.appointments import AppointmentService
+from app.services.assigned_work import AssignedWorkService
 from app.services.assignments import AssignmentService
 from app.services.auth import AuthService
 from app.services.availability import AvailabilityService
@@ -269,6 +274,11 @@ def get_job_workflow_gateway(db: DbSessionDep) -> JobWorkflowGateway:
     return SqlAlchemyJobWorkflowGateway(db)
 
 
+def get_assigned_work_repository(db: DbSessionDep) -> AssignedWorkRepository:
+    """Return the PostgreSQL SQLAlchemy assigned-work repository bound to the request session."""
+    return SqlAlchemyAssignedWorkRepository(db)
+
+
 def get_payment_repository(db: DbSessionDep) -> PaymentRepository:
     """Return the PostgreSQL SQLAlchemy payment repository bound to the request session."""
     return SqlAlchemyPaymentRepository(db)
@@ -318,6 +328,7 @@ AppointmentRepoDep = Annotated[AppointmentRepository, Depends(get_appointment_re
 JobLookupGatewayDep = Annotated[JobLookupGateway, Depends(get_job_lookup_gateway)]
 AssignmentRepoDep = Annotated[AssignmentRepository, Depends(get_assignment_repository)]
 JobWorkflowGatewayDep = Annotated[JobWorkflowGateway, Depends(get_job_workflow_gateway)]
+AssignedWorkRepoDep = Annotated[AssignedWorkRepository, Depends(get_assigned_work_repository)]
 PaymentRepoDep = Annotated[PaymentRepository, Depends(get_payment_repository)]
 PaymentJobGatewayDep = Annotated[PaymentJobGateway, Depends(get_payment_job_gateway)]
 WarrantyRepoDep = Annotated[WarrantyRepository, Depends(get_warranty_repository)]
@@ -603,6 +614,22 @@ def get_assignment_service(
 
 
 AssignmentServiceDep = Annotated[AssignmentService, Depends(get_assignment_service)]
+
+
+def get_assigned_work_service(
+    work_repo: AssignedWorkRepoDep,
+    technician_repo: TechnicianRepoDep,
+    audit_repo: AuditLogRepoDep,
+) -> AssignedWorkService:
+    """Construct the request-scoped AssignedWorkService."""
+    return AssignedWorkService(
+        work_repo=work_repo,
+        technician_repo=technician_repo,
+        audit_repo=audit_repo,
+    )
+
+
+AssignedWorkServiceDep = Annotated[AssignedWorkService, Depends(get_assigned_work_service)]
 
 
 def get_payment_service(

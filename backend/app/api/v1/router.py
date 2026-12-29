@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.dependencies import SettingsDep
 from app.api.v1.endpoints.appointments import router as appointments_router
+from app.api.v1.endpoints.assigned_work import router as assigned_work_router
 from app.api.v1.endpoints.assignments import router as assignments_router
 from app.api.v1.endpoints.auth import router as auth_router
 from app.api.v1.endpoints.availability import router as availability_router
@@ -55,6 +56,7 @@ api_router.include_router(service_jobs_router)
 api_router.include_router(diagnoses_router)
 api_router.include_router(service_history_router)
 api_router.include_router(assignments_router)
+api_router.include_router(assigned_work_router)
 api_router.include_router(dashboards_router)
 api_router.include_router(parts_router)
 api_router.include_router(part_requests_router)
