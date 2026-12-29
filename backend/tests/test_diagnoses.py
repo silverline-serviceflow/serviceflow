@@ -61,7 +61,7 @@ def test_create_rejects_invalid_details(client: TestClient, fields: dict) -> Non
 def test_assigned_technician_records_findings(
     manager: TestClient, new_job: Callable[..., str], assign: Callable[..., str]
 ) -> None:
-    job_id = new_job("IN_PROGRESS")
+    job_id = new_job("IN_PROGRESS", ready=False)
     technician_id = assign(job_id)
     sign_in(manager, StaffRole.TECHNICIAN)
     body = {
@@ -132,11 +132,12 @@ def test_finished_job_is_read_only(
     assign(job_id)
     sign_in(manager, StaffRole.TECHNICIAN)
     assert manager.post(url(job_id), json=VALID).status_code == 201
+    total = manager.get(url(job_id)).json()["total"]
     sign_in(manager, StaffRole.MANAGER)
     assert change_status(manager, job_id, status).status_code == 200
     sign_in(manager, StaffRole.TECHNICIAN)
     assert outcome(manager.post(url(job_id), json=VALID)) == (422, "JOB_FINISHED")
-    assert manager.get(url(job_id)).json()["total"] == 1
+    assert manager.get(url(job_id)).json()["total"] == total
 
 
 def test_unknown_job_returns_404(manager: TestClient) -> None:

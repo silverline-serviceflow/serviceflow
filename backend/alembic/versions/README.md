@@ -9,6 +9,8 @@ Revision `0002` adds the sequences behind `customer_code`, `request_number` and
 Revision `0003` makes `part_issue.destination_location_id` nullable for the
 confirmed single common `SHOP` stock location workflow (M6-05).
 
+Revision `0004` adds `job_handover` (M4-07).
+
 ## Local setup
 
 Start [PostgreSQL 17](../../../docs/database/docker-postgresql.md) with

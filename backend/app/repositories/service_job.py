@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.domain import technician, technician_assignment
+from app.models.job_handover import JobHandover
 from app.models.job_status_history import JobStatusHistory
 from app.models.service_job import JobStatus, ServiceJob, job_number_seq
 from app.models.service_request import ServiceCategory, ServiceRequest
@@ -34,8 +35,17 @@ class ServiceJobRepository:
         return self._session.get(ServiceJob, job_id)
 
     def get_for_update(self, job_id: UUID) -> ServiceJob | None:
-        """Load the latest row and lock it until the transaction ends."""
-        return self._session.get(ServiceJob, job_id, with_for_update=True, populate_existing=True)
+        """Load the latest row and lock it until the transaction ends.
+
+        ``key_share`` lets other tables still reference the job. Without it, closing a job
+        can deadlock with a parts return, which locks the part before referencing the job.
+        """
+        return self._session.get(
+            ServiceJob, job_id, with_for_update={"key_share": True}, populate_existing=True
+        )
+
+    def get_handover(self, job_id: UUID) -> JobHandover | None:
+        return self._session.scalar(select(JobHandover).where(JobHandover.job_id == job_id))
 
     def assigned_technician_id(self, job_id: UUID, user_id: UUID) -> UUID | None:
         """Return a staff user's technician ID if they are actively assigned to a job."""

@@ -16,6 +16,7 @@ from app.api.v1.endpoints.inventory_reports import (
     inventory_reports_router,
     stock_movements_router,
 )
+from app.api.v1.endpoints.job_completion import router as job_completion_router
 from app.api.v1.endpoints.part_consumptions import router as part_consumptions_router
 from app.api.v1.endpoints.part_issues import router as part_issues_router
 from app.api.v1.endpoints.part_requests import router as part_requests_router
@@ -54,6 +55,7 @@ api_router.include_router(devices_router)
 api_router.include_router(service_requests_router)
 api_router.include_router(service_jobs_router)
 api_router.include_router(diagnoses_router)
+api_router.include_router(job_completion_router)
 api_router.include_router(service_history_router)
 api_router.include_router(assignments_router)
 api_router.include_router(assigned_work_router)
