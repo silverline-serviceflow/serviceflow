@@ -2,6 +2,7 @@
 
 import threading
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
@@ -34,6 +35,7 @@ from tests.conftest import (
     TEST_STAFF_PASSWORD,
     change_status,
     new_customer,
+    prepare_to_close,
 )
 
 
@@ -427,6 +429,7 @@ def test_concurrent_warranty_status_updates_allow_only_one(
 @pytest.mark.integration
 def test_postgres_warranties_end_to_end(
     manager: TestClient,
+    record_work: Callable[[str], None],
     engine: Engine,
 ) -> None:
     for dep in (
@@ -467,7 +470,12 @@ def test_postgres_warranties_end_to_end(
     assert job_resp.status_code == 201, job_resp.text
     job_id = job_resp.json()["job_id"]
     for step in JOB_STATUS_PATHS["CLOSED"]:
-        assert change_status(manager, job_id, step).status_code == 200
+        if step == "COMPLETED":
+            record_work(job_id)
+        elif step == "CLOSED":
+            prepare_to_close(manager, job_id)
+        response = change_status(manager, job_id, step)
+        assert response.status_code == 200, response.text
 
     # Register repair warranty on CLOSED job (proves warranty can follow closure)
     repair_resp = manager.post(
