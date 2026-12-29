@@ -3,24 +3,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from "lucide-react";
 
-import FrontDeskDashboardPage from "@/app/(dashboard)/front-desk-dashboard/page";
-import ManagerDashboardPage from "@/app/(dashboard)/manager-dashboard/page";
-import TechnicianMyDayPage from "@/app/(dashboard)/technician-my-day-mobile/page";
 import {
   getNavItemsForRole,
   USER_ROLE_LABELS,
   type UserRole,
 } from "@/constants/navigation";
+import { FrontDeskDashboardView } from "@/features/dashboards/front-desk-dashboard-view";
+import { ManagerDashboardView } from "@/features/dashboards/manager-dashboard-view";
+import { TechnicianDashboardView } from "@/features/dashboards/technician-dashboard-view";
 import { ApiClientError } from "@/services/api-client";
+import {
+  getStoredAccessToken,
+  getStoredAuthUser,
+} from "@/services/auth-service";
 import {
   dashboardService,
   type FrontDeskDashboardResponse,
   type ManagerDashboardResponse,
   type TechnicianDashboardResponse,
 } from "@/services/dashboard-service";
-
-const TOKEN_KEY = "silverline_access_token";
-const USER_KEY = "silverline_auth_user";
 
 const ALL_ROLES: readonly UserRole[] = ["MANAGER", "TECHNICIAN", "FRONT_DESK"];
 
@@ -32,44 +33,26 @@ interface DashboardSummaryState {
   frontDesk?: FrontDeskDashboardResponse;
 }
 
-function readStoredRole(): UserRole {
-  if (typeof window === "undefined") {
-    return "MANAGER";
-  }
-  const raw = window.sessionStorage.getItem(USER_KEY);
-  if (!raw) {
-    return "MANAGER";
-  }
-  try {
-    const parsed = JSON.parse(raw) as { roles?: string[] };
-    if (parsed.roles?.includes("MANAGER")) return "MANAGER";
-    if (parsed.roles?.includes("TECHNICIAN")) return "TECHNICIAN";
-    if (parsed.roles?.includes("FRONT_DESK")) return "FRONT_DESK";
-  } catch {
-    return "MANAGER";
-  }
+function resolvePrimaryRole(roles?: string[]): UserRole {
+  if (roles?.includes("MANAGER")) return "MANAGER";
+  if (roles?.includes("TECHNICIAN")) return "TECHNICIAN";
+  if (roles?.includes("FRONT_DESK")) return "FRONT_DESK";
   return "MANAGER";
-}
-
-function readStoredToken(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  return window.sessionStorage.getItem(TOKEN_KEY);
 }
 
 /**
  * Renders the approved v6 dashboard view for the active canonical staff role
- * (MANAGER, TECHNICIAN, FRONT_DESK) and syncs with M3 dashboard APIs when signed in.
+ * (MANAGER, TECHNICIAN, FRONT_DESK) powered by M3 dashboard API data.
  */
 export function RoleDashboardSwitcher() {
   const [activeRole, setActiveRole] = useState<UserRole>("MANAGER");
+  const [userName, setUserName] = useState<string | undefined>(undefined);
   const [loadState, setLoadState] = useState<LoadState>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [apiData, setApiData] = useState<DashboardSummaryState>({});
 
   const fetchRoleMetrics = useCallback(async (role: UserRole) => {
-    const token = readStoredToken();
+    const token = getStoredAccessToken();
     if (!token) {
       setLoadState("idle");
       setErrorMessage(null);
@@ -101,18 +84,20 @@ export function RoleDashboardSwitcher() {
   }, []);
 
   useEffect(() => {
-    const storedRole = readStoredRole();
-    let cancelled = false;
-    const token = readStoredToken();
+    const storedUser = getStoredAuthUser();
+    const storedRole = resolvePrimaryRole(storedUser?.roles);
+    const token = getStoredAccessToken();
     if (!token) {
       return;
     }
 
+    let cancelled = false;
     void (async () => {
       try {
         if (storedRole === "MANAGER") {
           const res = await dashboardService.getManagerDashboard(token);
           if (!cancelled) {
+            setUserName(storedUser?.full_name);
             setActiveRole(storedRole);
             setApiData((prev) => ({ ...prev, manager: res }));
             setLoadState("ready");
@@ -120,6 +105,7 @@ export function RoleDashboardSwitcher() {
         } else if (storedRole === "TECHNICIAN") {
           const res = await dashboardService.getTechnicianDashboard(token);
           if (!cancelled) {
+            setUserName(storedUser?.full_name);
             setActiveRole(storedRole);
             setApiData((prev) => ({ ...prev, technician: res }));
             setLoadState("ready");
@@ -127,6 +113,7 @@ export function RoleDashboardSwitcher() {
         } else {
           const res = await dashboardService.getFrontDeskDashboard(token);
           if (!cancelled) {
+            setUserName(storedUser?.full_name);
             setActiveRole(storedRole);
             setApiData((prev) => ({ ...prev, frontDesk: res }));
             setLoadState("ready");
@@ -134,6 +121,8 @@ export function RoleDashboardSwitcher() {
         }
       } catch (error) {
         if (!cancelled) {
+          setUserName(storedUser?.full_name);
+          setActiveRole(storedRole);
           const message =
             error instanceof ApiClientError
               ? error.message
@@ -161,6 +150,7 @@ export function RoleDashboardSwitcher() {
       : activeRole === "TECHNICIAN"
         ? apiData.technician?.data_source
         : apiData.frontDesk?.data_source;
+  const isLoading = loadState === "loading";
 
   return (
     <div className="min-h-screen bg-[#F5F9FC]">
@@ -217,7 +207,7 @@ export function RoleDashboardSwitcher() {
               </span>
             ) : (
               <span className="rounded-full bg-[#E0F2FE] px-2.5 py-0.5 font-medium text-[#075985]">
-                Preview data (sign in for API metrics)
+                Sign in to load API metrics
               </span>
             )}
 
@@ -234,13 +224,25 @@ export function RoleDashboardSwitcher() {
         </div>
       </div>
 
-      {/* Approved v6 role-specific dashboard views (design untouched) */}
+      {/* Approved v6 role-specific dashboard views powered by API data */}
       {activeRole === "MANAGER" ? (
-        <ManagerDashboardPage />
+        <ManagerDashboardView
+          data={apiData.manager}
+          isLoading={isLoading}
+          userName={userName}
+        />
       ) : activeRole === "TECHNICIAN" ? (
-        <TechnicianMyDayPage />
+        <TechnicianDashboardView
+          data={apiData.technician}
+          isLoading={isLoading}
+          userName={userName}
+        />
       ) : (
-        <FrontDeskDashboardPage />
+        <FrontDeskDashboardView
+          data={apiData.frontDesk}
+          isLoading={isLoading}
+          userName={userName}
+        />
       )}
     </div>
   );
