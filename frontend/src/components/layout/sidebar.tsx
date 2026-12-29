@@ -44,7 +44,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
-  role = "OWNER_MANAGER",
+  role = "MANAGER",
   className,
   onNavigate,
   showCloseButton = false,

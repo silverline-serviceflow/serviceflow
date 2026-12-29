@@ -31,7 +31,7 @@ function getInitials(name: string): string {
 }
 
 export function Topbar({
-  role = "OWNER_MANAGER",
+  role = "MANAGER",
   onRoleChange,
   userName = "Staff User",
   onOpenMobileMenu,

@@ -7,7 +7,7 @@ import { Topbar } from "@/components/layout/topbar";
 import type { UserRole } from "@/constants/navigation";
 
 const DEV_USER_NAMES: Record<UserRole, string> = {
-  OWNER_MANAGER: "Nimasha Gayathri",
+  MANAGER: "Nimasha Gayathri",
   TECHNICIAN: "Field Technician",
   FRONT_DESK: "Front Desk Staff",
 };
@@ -22,7 +22,7 @@ export function DashboardShell({
   children: React.ReactNode;
 }>) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [activeRole, setActiveRole] = useState<UserRole>("OWNER_MANAGER");
+  const [activeRole, setActiveRole] = useState<UserRole>("MANAGER");
 
   useEffect(() => {
     if (!isMobileMenuOpen) {
