@@ -11,6 +11,7 @@ from app.models.service_job import JobStatus, ServiceJob
 from app.models.service_request import ServiceCategory
 from app.repositories.diagnosis import DiagnosisRepository
 from app.repositories.parts_reconciliation import SqlAlchemyPartsReconciliationRepository
+from app.repositories.payments import get_completed_payment_total
 from app.repositories.service_job import ServiceJobRepository
 from app.schemas.service_job import JobStatusUpdate, ServiceJobCreate
 from app.services.parts_reconciliation import PartsReconciliationService
@@ -123,7 +124,7 @@ class ServiceJobService:
         missing = []
         if job.final_cost is None:
             missing.append("the final cost is not set")
-        elif (paid := self._jobs.total_paid(job.job_id)) < job.final_cost:
+        elif (paid := get_completed_payment_total(self._session, job.job_id)) < job.final_cost:
             missing.append(f"{job.final_cost - paid:.2f} is still unpaid")
         if self._jobs.get_handover(job.job_id) is None:
             missing.append("the handover is not recorded")
