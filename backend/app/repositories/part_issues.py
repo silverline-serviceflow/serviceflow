@@ -27,6 +27,7 @@ from app.models.domain import (
     technician,
 )
 from app.models.security import AppUser
+from app.models.service_job import JobStatus
 from app.schemas.part_requests import PartRequestItemStatus, PartRequestStatus
 from app.schemas.stock import StockLocationType, StockMovementType
 
@@ -36,6 +37,13 @@ _ISSUABLE_REQUEST_STATUSES: frozenset[str] = frozenset(
 )
 _ISSUABLE_ITEM_STATUSES: frozenset[str] = frozenset(
     {PartRequestItemStatus.APPROVED.value, PartRequestItemStatus.PARTIALLY_APPROVED.value}
+)
+ELIGIBLE_ISSUE_JOB_STATUSES: frozenset[str] = frozenset(
+    {
+        JobStatus.ASSIGNED.value,
+        JobStatus.IN_PROGRESS.value,
+        JobStatus.ON_HOLD.value,
+    }
 )
 _SQLITE_LOCK_REGISTRY_GUARD = threading.Lock()
 _SQLITE_ISSUE_LOCKS: dict[str, threading.Lock] = {}
@@ -342,7 +350,11 @@ class SqlAlchemyPartIssueRepository:
     ) -> PartIssueRecord:
         """Atomically issue approved parts from common SHOP stock with full concurrency safety.
 
-        Single-location design (migration 0002):
+        Single-location design (migration 0003):
+        - Acquires ``FOR SHARE`` lock on the associated ``service_job`` row inside the same
+          transaction and verifies ``current_status`` is in ``ELIGIBLE_ISSUE_JOB_STATUSES``
+          (``ASSIGNED``, ``IN_PROGRESS``, ``ON_HOLD``) so the job cannot be completed or
+          closed concurrently while parts are being issued.
         - ``part_issue.source_location_id = SHOP``, ``destination_location_id = NULL``.
         - ``stock_balance`` at ``SHOP`` decreases via CAS update (``quantity_on_hand >= 0``).
         - ``stock_movement`` records ``movement_type = 'ISSUE'``, ``from_location_id = SHOP``,
@@ -395,7 +407,6 @@ class SqlAlchemyPartIssueRepository:
                     select(
                         part_request.c.part_request_id,
                         part_request.c.job_id,
-                        service_job.c.job_number,
                         part_request.c.requested_by_technician_id,
                         technician.c.employee_code.label("technician_employee_code"),
                         AppUser.full_name.label("technician_full_name"),
@@ -403,13 +414,9 @@ class SqlAlchemyPartIssueRepository:
                     )
                     .select_from(
                         part_request.join(
-                            service_job, service_job.c.job_id == part_request.c.job_id
-                        )
-                        .join(
                             technician,
                             technician.c.technician_id == part_request.c.requested_by_technician_id,
-                        )
-                        .join(AppUser, AppUser.user_id == technician.c.user_id)
+                        ).join(AppUser, AppUser.user_id == technician.c.user_id)
                     )
                     .where(part_request.c.part_request_id == part_request_id)
                 )
@@ -429,7 +436,32 @@ class SqlAlchemyPartIssueRepository:
                         code="PART_REQUEST_NOT_APPROVED",
                     )
 
-                # 3. Check optional reference_code idempotency under request lock
+                # 3. Lock associated service_job row (FOR SHARE) and validate job status
+                #    within this transaction so the job cannot be completed or closed
+                #    concurrently while parts are being issued.
+                job_stmt = select(
+                    service_job.c.job_id,
+                    service_job.c.job_number,
+                    service_job.c.current_status,
+                ).where(service_job.c.job_id == req_row["job_id"])
+                if is_pg:
+                    job_stmt = job_stmt.with_for_update(read=True)
+                job_row = self._db.execute(job_stmt).mappings().one_or_none()
+                if job_row is None:
+                    raise NotFoundError(
+                        "Service job not found.",
+                        code="SERVICE_JOB_NOT_FOUND",
+                    )
+
+                job_status: str = job_row["current_status"]
+                if job_status not in ELIGIBLE_ISSUE_JOB_STATUSES:
+                    raise BusinessRuleError(
+                        f"Service job in status '{job_status}' is not eligible for parts issuing.",
+                        code="JOB_NOT_ELIGIBLE_FOR_PART_ISSUE",
+                    )
+                job_number: str = job_row["job_number"]
+
+                # 4. Check optional reference_code idempotency under request lock
                 if reference_code is not None:
                     ref_prefix = f"[REF:{reference_code}]"
                     escaped_prefix = f"{_escape_like(ref_prefix.lower())}%"
@@ -678,10 +710,9 @@ class SqlAlchemyPartIssueRepository:
 
                     movement_id = uuid.uuid4()
                     movement_note = (
-                        f"Part issue {issue_id} for job {req_row['job_number']}"
+                        f"Part issue {issue_id} for job {job_number}"
                         if stored_notes is None
-                        else f"Part issue {issue_id} for job {req_row['job_number']}: "
-                        f"{stored_notes}"
+                        else f"Part issue {issue_id} for job {job_number}: {stored_notes}"
                     )
                     self._db.execute(
                         insert(stock_movement).values(
@@ -728,7 +759,7 @@ class SqlAlchemyPartIssueRepository:
                     part_issue_id=issue_id,
                     part_request_id=part_request_id,
                     job_id=req_row["job_id"],
-                    job_number=req_row["job_number"],
+                    job_number=job_number,
                     issued_to_technician_id=req_row["requested_by_technician_id"],
                     issued_to_technician_employee_code=req_row["technician_employee_code"],
                     issued_to_technician_name=req_row["technician_full_name"],
@@ -838,6 +869,7 @@ class SqlAlchemyPartIssueRepository:
                 part_request.c.part_request_id,
                 part_request.c.job_id,
                 service_job.c.job_number,
+                service_job.c.current_status.label("job_status"),
                 part_request.c.requested_by_technician_id,
                 technician.c.employee_code.label("technician_employee_code"),
                 AppUser.full_name.label("technician_full_name"),
@@ -909,7 +941,11 @@ class SqlAlchemyPartIssueRepository:
                 )
             )
 
-        is_eligible = req_row["request_status"] in _ISSUABLE_REQUEST_STATUSES and has_remaining
+        is_eligible = (
+            req_row["request_status"] in _ISSUABLE_REQUEST_STATUSES
+            and req_row["job_status"] in ELIGIBLE_ISSUE_JOB_STATUSES
+            and has_remaining
+        )
         return PartRequestIssuanceSummaryRecord(
             part_request_id=req_row["part_request_id"],
             job_id=req_row["job_id"],

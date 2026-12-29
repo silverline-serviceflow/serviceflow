@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, insert, select
+from sqlalchemy import create_engine, event, func, insert, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -42,6 +42,7 @@ from app.models.domain import (
     technician_assignment,
 )
 from app.models.security import AuditLog
+from app.models.service_job import JobStatus
 from app.repositories.parts import SqlAlchemyPartRepository
 from app.repositories.sqlalchemy_security import (
     SqlAlchemyRoleRepository,
@@ -743,3 +744,231 @@ def test_openapi_exposes_part_issue_endpoints(issue_client: TestClient) -> None:
     assert "get" in paths["/api/v1/part-issues/{part_issue_id}"]
     assert "/api/v1/part-issues/requests/{part_request_id}/summary" in paths
     assert "get" in paths["/api/v1/part-issues/requests/{part_request_id}/summary"]
+
+
+@pytest.mark.parametrize(
+    "eligible_status",
+    [JobStatus.ASSIGNED, JobStatus.IN_PROGRESS, JobStatus.ON_HOLD],
+)
+def test_api_post_part_issues_succeeds_for_eligible_job_statuses(
+    issue_client: TestClient,
+    sqlite_session_factory: sessionmaker[Session],
+    seeded_env: dict[str, object],
+    eligible_status: JobStatus,
+) -> None:
+    mgr_headers = _login_headers(issue_client, "manager.user")
+    part_lnb = seeded_env["part_lnb"]
+    approved = _request_and_approve(
+        issue_client,
+        seeded_env,
+        items_payload=[{"part_id": str(part_lnb.part_id), "requested_quantity": "2.000"}],  # type: ignore[attr-defined]
+    )
+    req_id = approved["part_request_id"]
+    req_item_id = approved["items"][0]["request_item_id"]  # type: ignore[index]
+
+    with sqlite_session_factory() as session:
+        session.execute(
+            update(service_job)
+            .where(service_job.c.job_id == seeded_env["job_id"])
+            .values(current_status=eligible_status.value)
+        )
+        session.commit()
+
+    summary_resp = issue_client.get(
+        f"/api/v1/part-issues/requests/{req_id}/summary",
+        headers=mgr_headers,
+    )
+    assert summary_resp.status_code == 200
+    assert summary_resp.json()["is_eligible_for_issue"] is True
+
+    issue_resp = issue_client.post(
+        "/api/v1/part-issues",
+        headers=mgr_headers,
+        json={
+            "part_request_id": req_id,
+            "items": [{"request_item_id": req_item_id, "issued_quantity": "2.000"}],
+        },
+    )
+    assert issue_resp.status_code == 201
+    assert issue_resp.json()["items"][0]["shop_balance_after"] == "18.000"
+
+
+@pytest.mark.parametrize(
+    "ineligible_status",
+    [
+        JobStatus.CREATED,
+        JobStatus.AWAITING_CUSTOMER_APPROVAL,
+        JobStatus.APPROVED,
+        JobStatus.COMPLETED,
+        JobStatus.CANCELLED,
+        JobStatus.CLOSED,
+    ],
+)
+def test_api_post_part_issues_rejected_for_ineligible_job_statuses(
+    issue_client: TestClient,
+    sqlite_session_factory: sessionmaker[Session],
+    seeded_env: dict[str, object],
+    ineligible_status: JobStatus,
+) -> None:
+    mgr_headers = _login_headers(issue_client, "manager.user")
+    part_lnb = seeded_env["part_lnb"]
+    approved = _request_and_approve(
+        issue_client,
+        seeded_env,
+        items_payload=[{"part_id": str(part_lnb.part_id), "requested_quantity": "3.000"}],  # type: ignore[attr-defined]
+    )
+    req_id = approved["part_request_id"]
+    req_item_id = approved["items"][0]["request_item_id"]  # type: ignore[index]
+
+    with sqlite_session_factory() as session:
+        session.execute(
+            update(service_job)
+            .where(service_job.c.job_id == seeded_env["job_id"])
+            .values(current_status=ineligible_status.value)
+        )
+        session.commit()
+
+    summary_resp = issue_client.get(
+        f"/api/v1/part-issues/requests/{req_id}/summary",
+        headers=mgr_headers,
+    )
+    assert summary_resp.status_code == 200
+    assert summary_resp.json()["is_eligible_for_issue"] is False
+
+    issue_resp = issue_client.post(
+        "/api/v1/part-issues",
+        headers=mgr_headers,
+        json={
+            "part_request_id": req_id,
+            "items": [{"request_item_id": req_item_id, "issued_quantity": "3.000"}],
+        },
+    )
+    assert issue_resp.status_code == 422
+    body = issue_resp.json()
+    assert body["code"] == "JOB_NOT_ELIGIBLE_FOR_PART_ISSUE"
+    assert ineligible_status.value in body["detail"]
+
+    # Verify rollback: SHOP balance unchanged, no part_issue, no ISSUE movement, no audit log
+    with sqlite_session_factory() as session:
+        qty = session.execute(
+            select(stock_balance.c.quantity_on_hand).where(
+                stock_balance.c.part_id == part_lnb.part_id,  # type: ignore[attr-defined]
+            )
+        ).scalar_one()
+        issue_count = session.execute(select(func.count()).select_from(part_issue)).scalar_one()
+        mv_count = session.execute(
+            select(func.count())
+            .select_from(stock_movement)
+            .where(stock_movement.c.movement_type == "ISSUE")
+        ).scalar_one()
+        audit_count = session.execute(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action_type == "PART_ISSUED")
+        ).scalar_one()
+
+    assert Decimal(qty) == Decimal("20.000")
+    assert issue_count == 0
+    assert mv_count == 0
+    assert audit_count == 0
+
+
+def test_api_completed_job_rejects_late_issue_and_preserves_reconciliation_gate(
+    issue_client: TestClient,
+    sqlite_session_factory: sessionmaker[Session],
+    seeded_env: dict[str, object],
+) -> None:
+    """Completing a job after reconciling parts blocks late issuing and preserves closure gate."""
+    mgr_headers = _login_headers(issue_client, "manager.user")
+    tech_headers = _login_headers(issue_client, "tech1.user")
+    part_lnb = seeded_env["part_lnb"]
+    job_id = seeded_env["job_id"]
+
+    # Two approved requests created while job is IN_PROGRESS
+    req1 = _request_and_approve(
+        issue_client,
+        seeded_env,
+        items_payload=[{"part_id": str(part_lnb.part_id), "requested_quantity": "2.000"}],  # type: ignore[attr-defined]
+    )
+    req2 = _request_and_approve(
+        issue_client,
+        seeded_env,
+        items_payload=[{"part_id": str(part_lnb.part_id), "requested_quantity": "1.000"}],  # type: ignore[attr-defined]
+    )
+
+    # Issue req1 while IN_PROGRESS -> job cannot be closed yet
+    issue1 = issue_client.post(
+        "/api/v1/part-issues",
+        headers=mgr_headers,
+        json={
+            "part_request_id": req1["part_request_id"],
+            "items": [
+                {
+                    "request_item_id": req1["items"][0]["request_item_id"],  # type: ignore[index]
+                    "issued_quantity": "2.000",
+                }
+            ],
+        },
+    )
+    assert issue1.status_code == 201
+    issue_item_id = issue1.json()["items"][0]["issue_item_id"]
+
+    gate_before = issue_client.get(
+        f"/api/v1/parts-reconciliation/jobs/{job_id}/closure-check",
+        headers=mgr_headers,
+    )
+    assert gate_before.status_code == 200
+    assert gate_before.json()["can_close_job"] is False
+    assert gate_before.json()["total_outstanding_quantity"] == "2.000"
+
+    # Technician consumes all issued parts -> reconciliation gate becomes ready
+    consume = issue_client.post(
+        "/api/v1/part-consumptions",
+        headers=tech_headers,
+        json={
+            "issue_item_id": issue_item_id,
+            "consumed_quantity": "2.000",
+            "job_id": str(job_id),
+        },
+    )
+    assert consume.status_code == 201
+
+    gate_reconciled = issue_client.get(
+        f"/api/v1/parts-reconciliation/jobs/{job_id}/closure-check",
+        headers=mgr_headers,
+    )
+    assert gate_reconciled.status_code == 200
+    assert gate_reconciled.json()["can_close_job"] is True
+
+    # Transition job to COMPLETED
+    with sqlite_session_factory() as session:
+        session.execute(
+            update(service_job)
+            .where(service_job.c.job_id == job_id)
+            .values(current_status=JobStatus.COMPLETED.value, completed_at=datetime.now(UTC))
+        )
+        session.commit()
+
+    # Manager attempting to issue req2 to the COMPLETED job must be rejected
+    late_issue = issue_client.post(
+        "/api/v1/part-issues",
+        headers=mgr_headers,
+        json={
+            "part_request_id": req2["part_request_id"],
+            "items": [
+                {
+                    "request_item_id": req2["items"][0]["request_item_id"],  # type: ignore[index]
+                    "issued_quantity": "1.000",
+                }
+            ],
+        },
+    )
+    assert late_issue.status_code == 422
+    assert late_issue.json()["code"] == "JOB_NOT_ELIGIBLE_FOR_PART_ISSUE"
+
+    # Reconciliation gate remains clean with zero outstanding parts
+    gate_after = issue_client.get(
+        f"/api/v1/parts-reconciliation/jobs/{job_id}/closure-check",
+        headers=mgr_headers,
+    )
+    assert gate_after.status_code == 200
+    assert gate_after.json()["can_close_job"] is True
+    assert gate_after.json()["total_outstanding_quantity"] == "0.000"

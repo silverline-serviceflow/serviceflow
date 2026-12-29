@@ -32,12 +32,13 @@ All endpoints live under `/api/v1/part-issues` and require `PartsIssuerDep` (`Pe
 
 Aligned with the confirmed single common `SHOP` stock location policy (no `TECHNICIAN_CUSTODY` locations) and Alembic revision `0003`:
 
-1. Acquire request-level advisory lock (`pg_advisory_xact_lock(hashtextextended(...))` on PostgreSQL; per-key `threading.Lock` on SQLite) and `SELECT ... FOR UPDATE` on `part_request` and targeted `part_request_item` rows.
-2. Validate `part_request.request_status ∈ {'APPROVED', 'PARTIALLY_APPROVED'}` and optional `reference_code` uniqueness (`409 DUPLICATE_PART_ISSUE`).
-3. Validate the single common `SHOP` `stock_location` exists and `is_active = TRUE`.
-4. For each requested line item, confirm `item_status ∈ {'APPROVED', 'PARTIALLY_APPROVED'}` and calculate `remaining_approved = approved_quantity - SUM(previous part_issue_item.issued_quantity)`. Reject when `remaining_approved <= 0` (`409 NO_REMAINING_APPROVED_QUANTITY`) or `issued_quantity > remaining_approved` (`422 ISSUED_QUANTITY_EXCEEDS_APPROVED`).
-5. Lock targeted `part` rows (`FOR SHARE`, sorted by `part_id ASC`) and `SHOP` `stock_balance` rows (`FOR UPDATE`, sorted by `part_id ASC` to prevent deadlocks). Verify parts are active, opening stock exists (`422 OPENING_STOCK_REQUIRED` — never auto-created), and `quantity_on_hand >= issued_quantity` (`422 INSUFFICIENT_STOCK`).
-6. Inside one atomic transaction:
+1. Acquire request-level advisory lock (`pg_advisory_xact_lock(hashtextextended(...))` on PostgreSQL; per-key `threading.Lock` on SQLite) and `SELECT ... FOR UPDATE OF part_request` on `part_request`.
+2. Validate `part_request.request_status ∈ {'APPROVED', 'PARTIALLY_APPROVED'}`.
+3. Acquire a row-level `SELECT ... FOR SHARE` lock on the associated `service_job` row within the same transaction and validate `service_job.current_status ∈ {'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD'}` (`422 JOB_NOT_ELIGIBLE_FOR_PART_ISSUE`), preventing concurrent completion or closure while parts are being issued.
+4. Validate optional `reference_code` uniqueness (`409 DUPLICATE_PART_ISSUE`) and the single common `SHOP` `stock_location` exists with `is_active = TRUE`.
+5. Lock targeted `part_request_item` rows (`FOR UPDATE`), confirm `item_status ∈ {'APPROVED', 'PARTIALLY_APPROVED'}`, and calculate `remaining_approved = approved_quantity - SUM(previous part_issue_item.issued_quantity)`. Reject when `remaining_approved <= 0` (`409 NO_REMAINING_APPROVED_QUANTITY`) or `issued_quantity > remaining_approved` (`422 ISSUED_QUANTITY_EXCEEDS_APPROVED`).
+6. Lock targeted `part` rows (`FOR SHARE`, sorted by `part_id ASC`) and `SHOP` `stock_balance` rows (`FOR UPDATE`, sorted by `part_id ASC` to prevent deadlocks). Verify parts are active, opening stock exists (`422 OPENING_STOCK_REQUIRED` — never auto-created), and `quantity_on_hand >= issued_quantity` (`422 INSUFFICIENT_STOCK`).
+7. Inside one atomic transaction:
    - Insert `part_issue` (`source_location_id = SHOP`, `destination_location_id = NULL`, `issued_by_user_id = actor.user_id`, `issued_to_technician_id = part_request.requested_by_technician_id`, UTC `issued_at`).
    - Insert each `part_issue_item`.
    - Deduct `stock_balance.quantity_on_hand` at `SHOP` using compare-and-swap (`WHERE quantity_on_hand = prev_qty`, enforcing `>= 0`).
@@ -69,6 +70,7 @@ Aligned with the confirmed single common `SHOP` stock location policy (no `TECHN
 | `409` | `DUPLICATE_PART_ISSUE` | Duplicate `reference_code` for the same part request. |
 | `409` | `CONCURRENT_STOCK_UPDATE` | Compare-and-swap detected a concurrent balance update. |
 | `422` | `PART_REQUEST_NOT_APPROVED` / `REQUEST_ITEM_NOT_APPROVED` | Request or line item is `PENDING`, `REJECTED`, or `CANCELLED`. |
+| `422` | `JOB_NOT_ELIGIBLE_FOR_PART_ISSUE` | Associated service job is not in `ASSIGNED`, `IN_PROGRESS`, or `ON_HOLD` status (e.g., `COMPLETED`, `CLOSED`, `CANCELLED`). |
 | `422` | `ISSUED_QUANTITY_EXCEEDS_APPROVED` | Requested issue quantity exceeds remaining approved quantity. |
 | `422` | `OPENING_STOCK_REQUIRED` | No opening stock balance exists at the common `SHOP` location for the part. |
 | `422` | `INSUFFICIENT_STOCK` | `SHOP` stock balance is lower than `issued_quantity`. |

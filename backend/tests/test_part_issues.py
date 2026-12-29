@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from alembic.config import Config as AlembicConfig
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, func, insert, select, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -32,7 +34,10 @@ from app.models.domain import (
     technician_assignment,
 )
 from app.models.security import AuditLog
+from app.models.service_job import JobStatus
+from app.repositories import part_issues as part_issues_repo_module
 from app.repositories.part_issues import (
+    ELIGIBLE_ISSUE_JOB_STATUSES,
     PartIssueItemDraft,
     SqlAlchemyPartIssueRepository,
 )
@@ -295,6 +300,8 @@ def test_migration_0003_metadata_and_single_alembic_head() -> None:
 
     heads = script.get_heads()
     assert len(heads) == 1
+    head_revisions = [rev.revision for rev in script.walk_revisions(base="base", head=heads[0])]
+    assert "0003" in head_revisions
     rev_0003 = script.get_revision("0003")
     assert rev_0003 is not None
     assert rev_0003.down_revision == "0002"
@@ -711,3 +718,257 @@ def test_transaction_rollback_restores_stock_and_leaves_no_partial_issue(
     ).scalar_one()
     assert Decimal(bal_a) == Decimal("10.000")
     assert Decimal(bal_b) == Decimal("5.000")
+
+
+@pytest.mark.parametrize(
+    "eligible_status",
+    [JobStatus.ASSIGNED, JobStatus.IN_PROGRESS, JobStatus.ON_HOLD],
+)
+def test_issue_parts_succeeds_for_eligible_job_statuses(
+    db_session: Session,
+    eligible_status: JobStatus,
+) -> None:
+    env = _seed_issue_env(db_session)
+    approved = _create_and_approve_request(db_session, env, qty_a=Decimal("2.000"))
+    item_a = next(i for i in approved.items if i.sku == "BAT-501")
+
+    db_session.execute(
+        update(service_job)
+        .where(service_job.c.job_id == env["job_id"])
+        .values(current_status=eligible_status.value)
+    )
+    db_session.commit()
+
+    service = PartIssueService(
+        SqlAlchemyPartIssueRepository(db_session),
+        audit_repo=SqlAlchemyAuditLogRepository(db_session),
+    )
+
+    summary = service.get_request_issuance_summary(
+        actor=env["manager"],  # type: ignore[arg-type]
+        part_request_id=approved.part_request_id,
+    )
+    assert summary.is_eligible_for_issue is True
+
+    created = service.issue_parts(
+        actor=env["manager"],  # type: ignore[arg-type]
+        part_request_id=approved.part_request_id,
+        items=[
+            PartIssueItemDraft(
+                request_item_id=item_a.request_item_id,
+                issued_quantity=Decimal("2.000"),
+            )
+        ],
+        notes=f"Issue for {eligible_status.value} job",
+    )
+
+    assert created.job_id == env["job_id"]
+    assert created.items[0].issued_quantity == Decimal("2.000")
+    assert created.items[0].shop_balance_after == Decimal("8.000")
+
+
+@pytest.mark.parametrize(
+    "ineligible_status",
+    [
+        JobStatus.CREATED,
+        JobStatus.AWAITING_CUSTOMER_APPROVAL,
+        JobStatus.APPROVED,
+        JobStatus.COMPLETED,
+        JobStatus.CANCELLED,
+        JobStatus.CLOSED,
+    ],
+)
+def test_issue_parts_rejected_for_ineligible_job_statuses_with_clean_rollback(
+    db_session: Session,
+    ineligible_status: JobStatus,
+) -> None:
+    env = _seed_issue_env(db_session)
+    approved = _create_and_approve_request(db_session, env, qty_a=Decimal("2.000"))
+    item_a = next(i for i in approved.items if i.sku == "BAT-501")
+
+    db_session.execute(
+        update(service_job)
+        .where(service_job.c.job_id == env["job_id"])
+        .values(current_status=ineligible_status.value)
+    )
+    db_session.commit()
+
+    service = PartIssueService(
+        SqlAlchemyPartIssueRepository(db_session),
+        audit_repo=SqlAlchemyAuditLogRepository(db_session),
+    )
+
+    summary = service.get_request_issuance_summary(
+        actor=env["manager"],  # type: ignore[arg-type]
+        part_request_id=approved.part_request_id,
+    )
+    assert summary.is_eligible_for_issue is False
+
+    with pytest.raises(BusinessRuleError) as exc_info:
+        service.issue_parts(
+            actor=env["manager"],  # type: ignore[arg-type]
+            part_request_id=approved.part_request_id,
+            items=[
+                PartIssueItemDraft(
+                    request_item_id=item_a.request_item_id,
+                    issued_quantity=Decimal("2.000"),
+                )
+            ],
+        )
+
+    assert exc_info.value.code == "JOB_NOT_ELIGIBLE_FOR_PART_ISSUE"
+    assert ineligible_status.value in exc_info.value.message
+
+    # Verify rollback left no part issues, movements, audits, or stock deductions
+    assert db_session.execute(select(func.count()).select_from(part_issue)).scalar_one() == 0
+    assert db_session.execute(select(func.count()).select_from(part_issue_item)).scalar_one() == 0
+    assert (
+        db_session.execute(
+            select(func.count())
+            .select_from(stock_movement)
+            .where(stock_movement.c.movement_type == "ISSUE")
+        ).scalar_one()
+        == 0
+    )
+    assert (
+        db_session.execute(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action_type == "PART_ISSUED")
+        ).scalar_one()
+        == 0
+    )
+    bal_a = db_session.execute(
+        select(stock_balance.c.quantity_on_hand).where(
+            stock_balance.c.part_id == env["part_a"].part_id,  # type: ignore[attr-defined]
+        )
+    ).scalar_one()
+    assert Decimal(bal_a) == Decimal("10.000")
+
+
+def test_issue_parts_rejects_unexpected_invalid_job_status_and_rolls_back(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even a corrupted/unknown job status outside JobStatus enum must be rejected."""
+    assert ELIGIBLE_ISSUE_JOB_STATUSES == frozenset({"ASSIGNED", "IN_PROGRESS", "ON_HOLD"})
+
+    env = _seed_issue_env(db_session)
+    approved = _create_and_approve_request(db_session, env, qty_a=Decimal("1.000"))
+    item_a = next(i for i in approved.items if i.sku == "BAT-501")
+
+    repo = SqlAlchemyPartIssueRepository(db_session)
+    real_execute = db_session.execute
+    rollback_calls = 0
+    real_rollback = db_session.rollback
+
+    def _spy_rollback() -> None:
+        nonlocal rollback_calls
+        rollback_calls += 1
+        real_rollback()
+
+    class _FakeJobMappingsResult:
+        def mappings(self) -> "_FakeJobMappingsResult":
+            return self
+
+        def one_or_none(self) -> dict[str, object]:
+            return {
+                "job_id": env["job_id"],
+                "job_number": "JOB-2026-4001",
+                "current_status": "INVALID_UNKNOWN_STATUS",
+            }
+
+    def _intercept_execute(statement, *args, **kwargs):
+        sql = str(statement)
+        if "FROM service_job" in sql and "current_status" in sql:
+            return _FakeJobMappingsResult()
+        return real_execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "execute", _intercept_execute)
+    monkeypatch.setattr(db_session, "rollback", _spy_rollback)
+
+    with pytest.raises(BusinessRuleError) as exc_info:
+        repo.create(
+            part_request_id=approved.part_request_id,
+            issued_by_user_id=env["manager"].user_id,  # type: ignore[attr-defined]
+            items=[
+                PartIssueItemDraft(
+                    request_item_id=item_a.request_item_id,
+                    issued_quantity=Decimal("1.000"),
+                )
+            ],
+        )
+
+    assert exc_info.value.code == "JOB_NOT_ELIGIBLE_FOR_PART_ISSUE"
+    assert "INVALID_UNKNOWN_STATUS" in exc_info.value.message
+    assert rollback_calls == 1
+
+
+def test_job_status_check_applies_for_share_row_lock_on_service_job_only(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify PostgreSQL path acquires FOR SHARE strictly on service_job before issuing."""
+    env = _seed_issue_env(db_session)
+    approved = _create_and_approve_request(db_session, env, qty_a=Decimal("1.000"))
+    item_a = next(i for i in approved.items if i.sku == "BAT-501")
+
+    repo = SqlAlchemyPartIssueRepository(db_session)
+    executed_statements: list[object] = []
+    real_execute = db_session.execute
+
+    def _capture_execute(statement, *args, **kwargs):
+        executed_statements.append(statement)
+        return real_execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "_is_postgresql", lambda: True)
+    monkeypatch.setattr(
+        part_issues_repo_module,
+        "_issue_advisory_lock",
+        lambda _db, _key: nullcontext(),
+    )
+    monkeypatch.setattr(db_session, "execute", _capture_execute)
+
+    created = repo.create(
+        part_request_id=approved.part_request_id,
+        issued_by_user_id=env["manager"].user_id,  # type: ignore[attr-defined]
+        items=[
+            PartIssueItemDraft(
+                request_item_id=item_a.request_item_id,
+                issued_quantity=Decimal("1.000"),
+            )
+        ],
+    )
+    assert created.items[0].issued_quantity == Decimal("1.000")
+
+    pg_dialect = postgresql.dialect()
+    compiled_sqls = [str(stmt.compile(dialect=pg_dialect)) for stmt in executed_statements]
+
+    # Find the service_job status check statement and verify FOR SHARE on service_job only
+    job_lock_indices = [
+        idx
+        for idx, sql in enumerate(compiled_sqls)
+        if "FROM service_job" in sql and "current_status" in sql
+    ]
+    assert len(job_lock_indices) == 1
+    job_lock_idx = job_lock_indices[0]
+    job_stmt = executed_statements[job_lock_idx]
+    job_sql = compiled_sqls[job_lock_idx]
+
+    assert getattr(job_stmt, "_for_update_arg", None) is not None
+    assert job_stmt._for_update_arg.read is True  # type: ignore[attr-defined]
+    assert job_sql.endswith("FOR SHARE")
+    assert "JOIN" not in job_sql.upper()
+
+    # Confirm service_job FOR SHARE runs BEFORE inserting part_issue
+    insert_indices = [
+        idx for idx, sql in enumerate(compiled_sqls) if sql.startswith("INSERT INTO part_issue ")
+    ]
+    assert len(insert_indices) == 1
+    assert job_lock_idx < insert_indices[0]
+
+    # Confirm part_request lock targets ONLY part_request (no unnecessary lock on service_job)
+    req_lock_sqls = [
+        sql for sql in compiled_sqls if "FROM part_request " in sql and "FOR UPDATE" in sql
+    ]
+    assert len(req_lock_sqls) == 1
+    assert "FOR UPDATE OF part_request" in req_lock_sqls[0]
+    assert "service_job" not in req_lock_sqls[0]
